@@ -242,15 +242,18 @@ class OrthogonalExpansion(nnx.Pytree):
     ) -> OrthogonalExpansion:
         """Return the m'th antiderivative, with m more basis functions.
 
-        Each integration adds a constant, chosen so that the j'th
-        antiderivative equals ``k[j]`` at `lbnd`, or 0 where k has no entry.
-        With the default `lbnd`, ``u.integ()(b)`` is the integral of u over
-        the domain [a, b]. Not for Fourier, where the antiderivative of a
-        constant is not periodic.
+        Each integration adds a constant, chosen so that the antiderivative
+        takes a value from `k` at `lbnd`: ``k[0]`` for the first
+        antiderivative, ``k[1]`` for the second, and so on, or 0 where k has
+        no entry. For the result w of m = 2 integrations, k is thus
+        ``[w'(lbnd), w(lbnd)]``. With the default `lbnd`, ``u.integ()(b)`` is
+        the integral of u over the domain [a, b]. Not for Fourier, where the
+        antiderivative of a constant is not periodic.
 
         Args:
             m: Number of integrations.
-            k: Values of the antiderivatives at `lbnd`, a number for m = 1.
+            k: Values of the antiderivatives at `lbnd`, in the order they are
+                computed, or a number for m = 1.
             lbnd: Point of the physical domain where the antiderivatives
                 take the values `k`. Defaults to the lower bound a of the
                 domain.

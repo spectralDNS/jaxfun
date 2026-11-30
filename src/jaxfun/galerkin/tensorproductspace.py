@@ -209,6 +209,11 @@ class TensorProductSpace:
         return RankTag.SCALAR
 
     @property
+    def is_homogeneous(self) -> bool:
+        """Return True if no axis carries inhomogeneous boundary data."""
+        return all(space.is_homogeneous for space in self.basespaces)
+
+    @property
     def is_orthogonal(self) -> bool:
         """Return True if underlying bases are all orthogonal."""
         return all(space.is_orthogonal for space in self.basespaces)
@@ -517,11 +522,13 @@ class TensorProductSpace:
 
     def get_orthogonal(self) -> TensorProductSpace:
         """Return underlying orthogonal basis instance."""
+        if self.is_orthogonal:
+            return self
         orthogonal_spaces = [space.get_orthogonal() for space in self.basespaces]
         return TensorProductSpace(
             orthogonal_spaces,
             system=self.system,
-            name=self.name + "o",
+            name=self.name + "_o",
             _token=_tensorproduct_token,
         )
 

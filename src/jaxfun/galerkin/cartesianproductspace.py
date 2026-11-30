@@ -242,6 +242,11 @@ class CartesianBaseSpace(ABC):
         return tuple(result)
 
     @property
+    def is_homogeneous(self) -> bool:
+        """Return True if no component carries inhomogeneous boundary data."""
+        return all(space.is_homogeneous for space in self.basespaces)
+
+    @property
     def is_orthogonal(self) -> bool:
         """Return True if underlying bases are all orthogonal."""
         return all(space.is_orthogonal for space in self.basespaces)
@@ -359,6 +364,8 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
     def get_homogeneous(self) -> CartesianTensorProductSpace:
         from .tensorproductspace import DirectSumTPS
 
+        if self.is_homogeneous:
+            return self
         f = []
         for space in self.basespaces:
             f.append(
@@ -366,12 +373,14 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
                 if isinstance(space, DirectSumTPS | CartesianTensorProductSpace)
                 else space
             )
-        return CartesianProduct(*f, name=self.name + "H", rank=self.rank)
+        return CartesianProduct(*f, name=self.name + "_h", rank=self.rank)
 
     def get_orthogonal(self) -> CartesianTensorProductSpace:
+        if self.is_orthogonal:
+            return self
         orthogonal_spaces = [space.get_orthogonal() for space in self.basespaces]
         return CartesianProduct(
-            *orthogonal_spaces, name=self.name + "O", rank=self.rank
+            *orthogonal_spaces, name=self.name + "_o", rank=self.rank
         )
 
     def evaluate_mesh(
@@ -518,6 +527,8 @@ class CartesianProductSpace(CartesianBaseSpace):
         return 1
 
     def get_homogeneous(self) -> CartesianProductSpace:
+        if self.is_homogeneous:
+            return self
         f = []
         for space in self.basespaces:
             f.append(
@@ -525,12 +536,14 @@ class CartesianProductSpace(CartesianBaseSpace):
                 if isinstance(space, DirectSum | CartesianProductSpace)
                 else space
             )
-        return CartesianProduct(*f, name=self.name + "H", rank=self.rank)
+        return CartesianProduct(*f, name=self.name + "_h", rank=self.rank)
 
     def get_orthogonal(self) -> CartesianProductSpace:
+        if self.is_orthogonal:
+            return self
         orthogonal_spaces = [space.get_orthogonal() for space in self.basespaces]
         return CartesianProduct(
-            *orthogonal_spaces, name=self.name + "O", rank=self.rank
+            *orthogonal_spaces, name=self.name + "_o", rank=self.rank
         )
 
     def evaluate_mesh(

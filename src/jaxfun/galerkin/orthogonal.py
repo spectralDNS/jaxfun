@@ -70,6 +70,7 @@ class OrthogonalSpace(BaseSpace):
     """
 
     is_orthogonal = True
+    is_homogeneous = True
     has_fast_transform = False
     is_hermitian_half = False
 

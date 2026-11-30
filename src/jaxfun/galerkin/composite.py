@@ -336,6 +336,7 @@ class Composite(OrthogonalSpace):
     """
 
     is_orthogonal: bool = False
+
     # The test space the 'tau' test functions are recombined from, chosen for
     # the sparsest matrices of the family.
     _tau_base: TestSpaceKind = TestSpaceKind.PETROV_GALERKIN
@@ -376,6 +377,11 @@ class Composite(OrthogonalSpace):
     def _default_stencil(self) -> dict:
         """Return the stencil of the basis when none is given."""
         return get_stencil_matrix(self.bcs, self.orthogonal)
+
+    @property
+    def is_homogeneous(self) -> bool:
+        """Return True if all boundary values of the space are zero."""
+        return self.bcs.is_homogeneous()
 
     @functools.cached_property
     def P(self) -> DiaMatrix:
@@ -557,7 +563,7 @@ class Composite(OrthogonalSpace):
 
     def get_homogeneous(self) -> Composite:
         """Return the space with homogeneous boundary values, scaled as this one."""
-        if self.bcs.is_homogeneous():
+        if self.is_homogeneous:
             return self
         return Composite(
             N=self.orthogonal.dim,
@@ -806,6 +812,7 @@ class DirectSum:
 
     is_transient = False
     is_orthogonal = False
+    is_homogeneous = False
     # A direct sum lifts boundary data, so both summands are built over a
     # polynomial basis -- never a half spectrum, which is periodic and has no
     # boundary to impose anything on. Mirrored from `OrthogonalSpace` because a

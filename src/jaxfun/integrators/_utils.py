@@ -21,14 +21,29 @@ from sympy.core.function import AppliedUndef
 
 from jaxfun.coordinates import get_system
 from jaxfun.galerkin import TensorProductSpace, TrialFunction
-from jaxfun.galerkin.arguments import JAXFunction
+from jaxfun.galerkin.arguments import (
+    JAXFunction,
+    coefficients_from_orthogonal,
+    has_boundary_lifting,
+    orthogonal_coefficients,
+)
 from jaxfun.galerkin.forms import get_basisfunctions
-from jaxfun.galerkin.inner import BoundaryForcing
+from jaxfun.galerkin.inner import BoundaryForcing, project
 from jaxfun.la import BaseMatrix
 from jaxfun.la.matrixprotocol import SolverNotApplicable
 from jaxfun.sharding import replicate
-from jaxfun.typing import Array, IntegratorState, ScalarPadding, ScalarSpaceType
-from jaxfun.utils import get_time_independent, split_time_derivative_terms
+from jaxfun.typing import (
+    Array,
+    FunctionSpaceType,
+    IntegratorState,
+    ScalarPadding,
+    ScalarSpaceType,
+)
+from jaxfun.utils import (
+    get_time_independent,
+    separate_time_in_angles,
+    split_time_derivative_terms,
+)
 from jaxfun.utils.operator_tools import assemble_boundary_term, assemble_linear_term
 
 type SolverOptions = tuple[tuple[str, Any], ...]
@@ -329,13 +344,69 @@ def node_for(
     for field, node in fields:
         if field == trial:
             return node
-    V = cast(ScalarSpaceType, trial.functionspace)
-    return cast(
-        AppliedUndef,
-        JAXFunction(
-            jnp.zeros(coefficient_shape(V)), V, name=f"{trial.name}_jax"
-        ).doit(),
+    return cast(AppliedUndef, field_node(trial.functionspace, f"{trial.name}_jax"))
+
+
+def field_node(V: Any, name: str) -> sp.Expr:
+    """Return the symbolic node a field in V is evaluated through.
+
+    A field with inhomogeneous boundary conditions gets a node on V's orthogonal
+    space, which, unlike V, does not depend on time when the boundary values do.
+    A state of V becomes that node's coefficients through `lift_state`, which
+    adds the boundary lifting at the state's time. Any other field gets a node
+    on V itself. A vector field gives a vector of scalar nodes, one per
+    component.
+    """
+    if not has_boundary_lifting(V):
+        return JAXFunction(_zeros(V), V, name=name).doit()
+    O = V.get_orthogonal()
+    node = JAXFunction(_zeros(O), O, name=name).doit()
+    if hasattr(node, "components"):
+        components = cast(Any, node).components
+        for b, Vi in zip(V.system.base_vectors(), V.flatten(), strict=True):
+            components[b].lifted_from = Vi
+    else:
+        cast(Any, node).lifted_from = V
+    return node
+
+
+def _zeros(V: Any) -> Any:
+    """Return zero coefficients of V, a tuple of arrays for a vector space."""
+    if isinstance(V.num_dofs, tuple) and isinstance(V.num_dofs[0], tuple):
+        return tuple(jnp.zeros(nd) for nd in V.num_dofs)
+    return jnp.zeros(coefficient_shape(V))
+
+
+def coefficients_of(
+    ue: sp.Expr | sp.Tuple, V: FunctionSpaceType, t: float | None
+) -> Array | tuple[Array, ...]:
+    """Return the coefficients in V of the function `ue`, at time `t`.
+
+    `ue` is projected onto the orthogonal space of V, which knows nothing of
+    boundary conditions, and the boundary lifting of V at `t` is then taken out.
+    A time in `ue` itself is evaluated at `t` as well.
+    """
+    if t is not None:
+        ue = cast(sp.Expr | sp.Tuple, ue.subs(V.system.base_time(), t))
+    if not has_boundary_lifting(V):
+        return project(ue, cast(Any, V))
+    return coefficients_from_orthogonal(
+        V, project(ue, cast(Any, V.get_orthogonal())), t
     )
+
+
+def lift_state(node: AppliedUndef, array: Array, t: Array | float | None) -> Array:
+    """Return the state `array` of the field behind `node` as the node's
+    orthogonal coefficients, with the boundary lifting at time `t`.
+
+    Raises:
+        ValueError: If the field's boundary values depend on time and `t` is
+            None.
+    """
+    V = getattr(node, "lifted_from", None)
+    if V is None:
+        return array
+    return cast(Array, orthogonal_coefficients(V, array, t))
 
 
 def transient_trial(equation: sp.Expr) -> TrialFunction | None:
@@ -446,39 +517,3 @@ def split_transient_terms(expr: sp.Expr, time: sp.Symbol) -> tuple[sp.Expr, sp.E
             )
         transient.append(sp.expand(separate_time_in_angles(term, time)))
     return sp.Add(*steady), sp.Add(*transient)
-
-
-def separate_time_in_angles(expr: sp.Expr, time: sp.Symbol) -> sp.Expr:
-    """Split each `sin`, `cos`, `sinh` and `cosh` whose argument mixes time in.
-
-    `f(a(t) + b)` becomes the angle-addition sum of products of `a(t)` and `b`
-    alone, e.g. `sin(kx - wt) = sin(kx) cos(wt) - cos(kx) sin(wt)`. Nothing else
-    is rewritten: an argument of time alone, or of time plus a number, is
-    already a function of time, and neither half is expanded further.
-    """
-    # Not `sp.expand_trig` on the whole term: that also rewrites every spatial
-    # factor it reaches, and multiple angles with them. `cos(n*acos(x))` turns
-    # into its power-basis Chebyshev polynomial, so a source made of K such
-    # modes separates into monomials x^j whose time factors each sum every
-    # frequency of every mode of degree >= j -- O(K^2) scalar terms for the
-    # trace to carry, and a cancellation whose coefficients grow like 2.4^n.
-    # Expanding a function of two dummies applies only the addition formula.
-    a, b = sp.Dummy("a"), sp.Dummy("b")
-
-    def split(fn: sp.Function) -> sp.Expr:
-        terms = sp.Add.make_args(sp.expand(fn.args[0]))
-        moving = sp.Add(*(term for term in terms if term.has(time)))
-        rest = sp.Add(*(term for term in terms if not term.has(time)))
-        if rest.is_number:
-            return fn
-        return sp.expand_trig(fn.func(a + b)).xreplace({a: moving, b: rest})
-
-    return cast(
-        sp.Expr,
-        expr.replace(
-            lambda e: (
-                isinstance(e, sp.sin | sp.cos | sp.sinh | sp.cosh) and e.has(time)
-            ),
-            split,
-        ),
-    )

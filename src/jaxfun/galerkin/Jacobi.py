@@ -295,6 +295,9 @@ class Jacobi(OrthogonalSpace):
             return self.derivative_coeffs(self.derivative_coeffs(c, k - 1), 1)
 
         N: int = c.shape[0] - 1
+        if N == 0:
+            # The derivative of a constant
+            return jnp.zeros_like(c)
 
         bm = sp.lambdify(n, self.b(n + 1, n), modules="jax")(jnp.arange(N))
         bp = sp.lambdify(n, self.b(n + 1, n + 2), modules="jax")(jnp.arange(N))
@@ -307,8 +310,6 @@ class Jacobi(OrthogonalSpace):
             bb = sp.lambdify(n, self.b(n + 1, n + 1), modules="jax")(jnp.arange(N))
 
         x0: Array = jnp.zeros((), dtype=c.dtype)
-        if N == 0:
-            return x0
         x1: Array = c[-1] / bm[-1]
         if N == 1:
             return jnp.array([x1, x0])
@@ -583,7 +584,7 @@ class Jacobi(OrthogonalSpace):
     def B(self, N: int | None = None) -> DiaMatrix:
         """Return recursion matrix B for normalized Jacobi polynomials.
 
-        The recursion is ∂ Q = B^T Q where Q_n = g_n P_n^{(α,β)}.
+        The recursion is Q = B^T ∂Q where Q_n = g_n P_n^{(α,β)}.
 
         Args:
             N: Number of modes.
@@ -612,17 +613,22 @@ class Jacobi(OrthogonalSpace):
     ) -> DiaMatrix:
         N = self.num_quad_points if N is None else N
         sub, main, sup = _tridiagonal_functions(self, mat)
-        d: list[Array | complex] = [
-            sub(jnp.arange(1, N)),
-            main(jnp.arange(0, N)),
-            sup(jnp.arange(0, N - 1)),
-        ]
-        if bool(jnp.all(jnp.atleast_1d(d[1]) == 0)):
-            d = [d[0], d[2]]
-        diagonals: list[Array] = [jnp.atleast_1d(di) for di in d]
-        return diags(
-            diagonals, offsets=(-1, 0, 1) if len(d) == 3 else (-1, 1), shape=(N, N)
-        )
+        # The diagonals depend only on N and the parameters, so they are
+        # constants also when called under jax.jit
+        with jax.ensure_compile_time_eval():
+            d: list[Array | complex] = [
+                sub(jnp.arange(1, N)),
+                main(jnp.arange(0, N)),
+                sup(jnp.arange(0, N - 1)),
+            ]
+            if bool(jnp.all(jnp.atleast_1d(d[1]) == 0)):
+                d = [d[0], d[2]]
+            diagonals: list[Array] = [jnp.atleast_1d(di) for di in d]
+            return diags(
+                diagonals,
+                offsets=(-1, 0, 1) if len(d) == 3 else (-1, 1),
+                shape=(N, N),
+            )
 
     def _matrices(
         self, i: int, trial: tuple[OrthogonalSpace, int], q: int = 0

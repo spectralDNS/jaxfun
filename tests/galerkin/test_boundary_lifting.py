@@ -314,6 +314,44 @@ def test_transient_lifting_on_both_axes_moves_the_corner_block() -> None:
     assert jnp.abs(ad - rate).max() < 1e-5 * max(float(jnp.abs(ad).max()), 1e-30)
 
 
+def _both_axes(ue: sp.Expr, name: str) -> DirectSumTPS:
+    x, y = R(2).base_scalars()
+    Dx = FunctionSpace(10, Legendre.Legendre, bcs=_dirichlet(ue, x, -1, 1), name="X")
+    Dy = FunctionSpace(11, Legendre.Legendre, bcs=_dirichlet(ue, y, -1, 1), name="Y")
+    return cast(DirectSumTPS, TensorProduct(Dx, Dy, name=name))
+
+
+@pytest.mark.parametrize("separable", [True, False])
+def test_transient_lifting_is_the_steady_lifting_of_the_data_at_that_time(
+    separable: bool,
+) -> None:
+    """Both ways of moving the lifting in time agree with freezing the data.
+
+    Separable data gives the x and y walls different time functions, so the
+    split has to be joint. The other data separates on the x walls but not on
+    the y walls, and takes the general path.
+    """
+    R2 = R(2)
+    x, y = R2.base_scalars()
+    t = R2.base_time()
+    if separable:
+        ue = sp.exp(-(x**2 + y**2)) * sp.sin(t) + t * (1 - x**2) * y**2
+    else:
+        ue = sp.exp(-((x - t) ** 2 + y**2))
+    T = _both_axes(ue, "Tm")
+    assert (T.lifting.plans is None) == separable
+    t0 = 0.7
+
+    frozen = _both_axes(ue.subs(t, t0), "Tf")
+    assert not frozen.lifting.is_transient
+    for got, want in zip(T.lifting(t0).values(), frozen.bndvals.values(), strict=True):
+        assert jnp.abs(got - want).max() < 1e-5 * jnp.abs(want).max()
+
+    for key, rate in T.lifting.rate(t0).items():
+        ad = jax.jacfwd(lambda s, key=key: T.lifting(s)[key])(t0)
+        assert jnp.abs(ad - rate).max() < 1e-4 * jnp.abs(ad).max()
+
+
 def test_a_time_argument_leaves_the_cache_alone() -> None:
     """`t=` rebuilds; only `update_bndvals` rebinds the shared dict.
 

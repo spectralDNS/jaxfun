@@ -2,6 +2,7 @@ import sympy as sp
 import sympy.vector as sp_vector
 
 from jaxfun.coordinates import BaseDyadic, CartCoordSys, CoordSys, get_CoordSys
+from jaxfun.galerkin.arguments import ScalarFunction, VectorFunction
 from jaxfun.operators import (
     Cross,
     Curl,
@@ -86,6 +87,18 @@ def test_gradient_vector_transpose_and_T_toggle():
     assert getattr(g, "is_Dyadic", False)
     g2 = Grad(v, transpose=True)
     assert g2.T._transpose is False
+
+
+def test_grad_transpose_of_unevaluated_fields():
+    # Unevaluated fields are SymPy Functions, which report is_scalar=True
+    q = VectorFunction("q", N)
+    g = Grad(q).T
+    assert g._transpose
+    assert g.doit() == gradient(q.doit(), transpose=True)
+    assert g.doit() != Grad(q).doit()
+    s = ScalarFunction("s", N)
+    assert Grad(s).T._transpose is False
+    assert Grad(s, transpose=True)._transpose is False
 
 
 def test_gradient_product_single_system_after_express():

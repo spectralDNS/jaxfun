@@ -69,7 +69,7 @@ def test_directsum_backward_primitive_includes_boundary_lift() -> None:
     # Quadratic satisfying BCs u(-1)=1.0, u(1)=-0.5;
     # homogeneous part 7(1-x²)/10 is non-trivial.
     ue = -sp.Rational(7, 10) * x**2 - sp.Rational(3, 4) * x + sp.Rational(19, 20)
-    uh = project1D(ue, V)
+    uh = V.from_orthogonal(project1D(ue, V.get_orthogonal()))
     xj = V.mesh()
 
     for k, deriv in [(0, ue), (1, sp.diff(ue, x))]:

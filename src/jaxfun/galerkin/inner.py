@@ -49,6 +49,7 @@ from .arguments import (
     TrialFunction,
     evaluate_jaxfunction_expr_quad,
     get_arg,
+    has_boundary_lifting,
 )
 from .cartesianproductspace import (
     CartesianProductSpace,
@@ -590,7 +591,8 @@ def _prepare_inner_context(
     num_quad_points: int | tuple[int | None, ...] | None,
 ) -> _InnerContext:
     V, U = get_basisfunctions(expr)
-    assert V is not None, "No TestFunction found in expression"
+    if V is None:
+        raise ValueError("No TestFunction found in expression")
     V = unwrap_single_testfunction(V)
     assert _has_testspace(V), "TestFunction has no associated function space"
     test_space = cast(ComputationalSpaceType, V.functionspace)
@@ -826,28 +828,18 @@ def _assemble_bilinear_form(
     return aresult, bresult
 
 
-def _multivar_boundary_source(
+def _boundary_source(
     trial_space: TrialSpaceType | None,
     trial: list[OrthogonalSpace],
     gi: list[tuple[int, int]],
 ) -> tuple[DirectSumTPS, tuple[OrthogonalSpace, ...]]:
     """Return the space holding this boundary block's lifting, and its key."""
-    assert isinstance(trial_space, DirectSumTPS | CartesianTensorProductSpace)
-    if isinstance(trial_space, DirectSumTPS):
-        return trial_space, tuple(trial)
-    assert isinstance(trial_space, CartesianTensorProductSpace)
-    dsspace = trial_space.flatten()[gi[1][1]]
-    assert isinstance(dsspace, DirectSumTPS)
-    return dsspace, tuple(trial)
-
-
-def _multivar_boundary_values(
-    trial_space: TrialSpaceType | None,
-    trial: list[OrthogonalSpace],
-    gi: list[tuple[int, int]],
-) -> Array:
-    space, key = _multivar_boundary_source(trial_space, trial, gi)
-    return space.bndvals[key]
+    # Only a trial function has a lifting, so a boundary block always has one
+    space = trial_space
+    if isinstance(space, CartesianTensorProductSpace):
+        space = space.flatten()[gi[1][1]]
+    assert isinstance(space, DirectSumTPS)
+    return space, tuple(trial)
 
 
 def _assemble_multivar_bilinear_form(
@@ -881,7 +873,7 @@ def _assemble_multivar_bilinear_form(
     Am = assemble_multivar(mats_, scales, context.test_space)
     if has_bcs:
         sign = _linear_sign(context.all_linear)
-        space, key = _multivar_boundary_source(context.trial_space, trial, gi)
+        space, key = _boundary_source(context.trial_space, trial, gi)
         if context.boundary_blocks is not None:
             context.boundary_blocks.append(
                 _BoundaryBlock("multivar", Am, space, key, sign, gi[0][0])
@@ -905,44 +897,6 @@ def _assemble_multivar_bilinear_form(
     return aresult, bresult
 
 
-def _separable_boundary_source(
-    trial_space: TrialSpaceType | None,
-    coeffs: CoeffDict,
-    trial: list[OrthogonalSpace],
-    gi: list[tuple[int, int]],
-) -> tuple[DirectSumTPS, tuple[OrthogonalSpace, ...]]:
-    """Return the space holding this boundary block's lifting, and its key."""
-    if trial_space is not None:
-        if isinstance(trial_space, DirectSumTPS):
-            return trial_space, tuple(trial)
-        if isinstance(trial_space, CartesianTensorProductSpace):
-            dsspace = trial_space.flatten()[gi[1][1]]
-            assert isinstance(dsspace, DirectSumTPS)
-            return dsspace, tuple(trial)
-        raise NotImplementedError(
-            "BCs only implemented for TensorProductSpace"
-            " and CartesianTensorProductSpace"
-        )
-
-    jfs = coeffs["linear"]["jaxcoeff"].functionspace
-    assert isinstance(jfs, DirectSumTPS | CartesianTensorProductSpace)
-    if isinstance(jfs, DirectSumTPS):
-        return jfs, tuple(trial)
-    dsspace = jfs.flatten()[gi[1][1]]
-    assert isinstance(dsspace, DirectSumTPS)
-    return dsspace, tuple(trial)
-
-
-def _separable_boundary_values(
-    trial_space: TrialSpaceType | None,
-    coeffs: CoeffDict,
-    trial: list[OrthogonalSpace],
-    gi: list[tuple[int, int]],
-) -> Array:
-    space, key = _separable_boundary_source(trial_space, coeffs, trial, gi)
-    return space.bndvals[key]
-
-
 def _assemble_separable_bilinear_form(
     coeffs: CoeffDict,
     mats: list[_BilinearMat],
@@ -957,7 +911,7 @@ def _assemble_separable_bilinear_form(
 
     assert isinstance(context.test_space, TensorProductSpace | VectorTensorProductSpace)
     if has_bcs:
-        space, key = _separable_boundary_source(context.trial_space, coeffs, trial, gi)
+        space, key = _boundary_source(context.trial_space, trial, gi)
         sign = _linear_sign(context.all_linear)
         if context.boundary_blocks is not None:
             context.boundary_blocks.append(
@@ -1487,37 +1441,16 @@ def assemble_multivar(
     return a
 
 
-@overload
-def _forward_at(V: ScalarSpaceType, uj: Array, t: float | Array | None) -> Array: ...
-@overload
-def _forward_at(
-    V: FunctionSpaceType, uj: Array, t: float | Array | None
-) -> Array | tuple[Array, ...]: ...
-def _forward_at(
-    V: FunctionSpaceType, uj: Array, t: float | Array | None
-) -> Array | tuple[Array, ...]:
-    """Forward transform, carrying `t` only to a space that lifts boundary data."""
-    if t is None or not isinstance(V, DirectSum | DirectSumTPS):
-        return V.forward(uj)
-    return V.forward(uj, t=t)
-
-
-def _at_time(ue: sp.Expr, V: FunctionSpaceType, t: float | Array | None) -> sp.Expr:
-    """Return `ue` with the system's time symbol replaced by `t`.
-
-    The forward transform carries a time by evaluating `ue` at a mesh, but the
-    over-integrated path assembles it symbolically through `inner`, where the
-    only way to pin the time is to substitute it. A traced time cannot go into
-    a SymPy expression at all, so it is refused rather than silently dropped.
-    """
-    if t is None:
-        return ue
-    if isinstance(t, jax.core.Tracer | Array):
-        raise NotImplementedError(
-            "project cannot assemble symbolically at a JAX array or traced time; "
-            "pass a Python float `t`."
+def _refuse_lifting(V: FunctionSpaceType) -> None:
+    """Raise if V, or a component of V, lifts inhomogeneous boundary data."""
+    if has_boundary_lifting(V):
+        raise ValueError(
+            f"Cannot project onto {V.name}: it has inhomogeneous boundary "
+            "conditions, so its coefficients describe a function only together "
+            "with its boundary lifting. Project onto V.get_orthogonal() instead; "
+            "V.from_orthogonal(c, t) then gives the coefficients of V for a "
+            "function that satisfies the boundary conditions at time t."
         )
-    return ue.subs(V.system.base_time(), t)
 
 
 class ProjectionNotConvergedWarning(UserWarning):
@@ -1536,31 +1469,14 @@ def _tree_max(leaves: Sequence[Array]) -> Array:
     return jnp.max(jnp.stack([jnp.abs(leaf).max() for leaf in leaves]))
 
 
-def _solve_at(
-    form: sp.Expr,
-    V: FunctionSpaceType,
-    t: float | Array | None,
-    num_quad_points: ScalarPadding = None,
-) -> Array:
-    """Assemble and solve `form`, with the boundary lifting of `V` taken at `t`."""
+def _solve(form: sp.Expr, num_quad_points: ScalarPadding = None) -> Array:
+    """Assemble and solve `form`."""
     A, b = inner(form, kind=InnerKind.SYSTEM, num_quad_points=num_quad_points)
-    # `inner` folds the lifting into `b` as the space holds it, which for
-    # boundary data that moves is time zero, while `ue` in the form has already
-    # been pinned at `t`. Left alone, the solve fits the homogeneous part to a
-    # mismatch between two times. `inner_boundary` returns that same folded
-    # contribution uncontracted, so it can be swapped for the one at `t`.
-    if t is not None and isinstance(V, DirectSum | DirectSumTPS):
-        forcing = inner_boundary(form, num_quad_points=num_quad_points)
-        if forcing is not None:
-            b = cast(Array, b) - forcing() + forcing(t)
     return A.solve(b)
 
 
 def _l2_projection(
-    form: sp.Expr,
-    V: FunctionSpaceType,
-    t: float | Array | None = None,
-    max_doublings: int = 6,
+    form: sp.Expr, V: FunctionSpaceType, max_doublings: int = 6
 ) -> Array:
     """Solve `inner(form)` at ever finer quadrature until the answer settles.
 
@@ -1583,7 +1499,7 @@ def _l2_projection(
     previous: Array | None = None
     change = float("inf")
     for i in range(max_doublings + 1):
-        uh = _solve_at(form, V, t, _scale_quad_points(own, 2**i))
+        uh = _solve(form, _scale_quad_points(own, 2**i))
         if previous is not None:
             # Through `jax.tree`, because a vector space solves to a
             # `BlockArray` of one coefficient array per component rather than a
@@ -1613,82 +1529,73 @@ def _l2_projection(
 
 def project1D(
     ue: sp.Expr,
-    V: OrthogonalSpace | Composite | DirectSum,
-    t: float | Array | None = None,
+    V: OrthogonalSpace | Composite,
     kind: ProjectionKindLike = ProjectionKind.INTERPOLATION,
 ) -> Array:
     """Project scalar expression ue onto 1D space V.
 
     Args:
         ue: SymPy expression in physical coordinate.
-        V: Orthogonal / Composite / DirectSum space.
-        t: Time at which to evaluate `ue` and, when `V` is a direct sum, its own
-            boundary lifting. `None` means neither depends on time.
+        V: Orthogonal or homogeneous Composite space.
         kind: `ProjectionKind.INTERPOLATION` (the default) matches `ue` at the
             quadrature points; `ProjectionKind.L2` minimises the error in the
             physical inner product, refining the quadrature until it settles.
 
     Returns:
         Coefficient vector uh.
+
+    Raises:
+        ValueError: If V has inhomogeneous boundary conditions.
     """
+    _refuse_lifting(V)
     kind = ProjectionKind.coerce(kind)
     u = TrialFunction(V)
     v = TestFunction(V)
     if kind is ProjectionKind.L2:
-        return _l2_projection(v * (u - _at_time(ue, V, t)), V, t)
+        return _l2_projection(v * (u - ue), V)
 
     if len(get_jaxfunctions(ue)) == 0:
-        args = V.system.base_scalars()
-        mesh = (V.mesh(),)
-        if t is not None:
-            args = (V.system.base_time(), *args)
-            mesh = (t, *mesh)
-        uj = lambdify(args, ue)(*mesh)
+        uj = lambdify(V.system.base_scalars(), ue)(V.mesh())
         uj = jnp.broadcast_to(uj, V.num_quad_points)  # in case of scalar
-        return _forward_at(V, uj, t)
+        return V.forward(uj)
 
     # The transform is out of reach once `ue` carries a JAXFunction, so the same
     # answer is had through `inner` by testing with `v/sg`: the measure cancels
     # against it and what is left is the transform's own metric-free projection.
     # Without the division this branch would quietly return the L2 one instead.
-    return _solve_at(v * (u - _at_time(ue, V, t)) / V.system.sg, V, t)
+    return _solve(v * (u - ue) / V.system.sg)
 
 
 @overload
 def project(
     ue: sp.Tuple,
     V: CartesianProductSpace,
-    t: float | Array | None = None,
     kind: ProjectionKindLike = ProjectionKind.INTERPOLATION,
 ) -> tuple[Array, ...]: ...
 @overload
 def project(
     ue: sp.Expr | sp.Tuple,
     V: CartesianTensorProductSpace,
-    t: float | Array | None = None,
     kind: ProjectionKindLike = ProjectionKind.INTERPOLATION,
 ) -> tuple[Array, ...]: ...
 @overload
 def project(
     ue: sp.Expr,
     V: ScalarSpaceType,
-    t: float | Array | None = None,
     kind: ProjectionKindLike = ProjectionKind.INTERPOLATION,
 ) -> Array: ...
 def project(
     ue: sp.Expr | sp.Tuple,
     V: FunctionSpaceType,
-    t: float | Array | None = None,
     kind: ProjectionKindLike = ProjectionKind.INTERPOLATION,
 ) -> Array | tuple[Array, ...]:
     """Project expression onto (possibly tensor) space V.
 
     Args:
         ue: SymPy expression.
-        V: Function space (may be tensor product/direct sum).
-        t: Time at which to evaluate `ue` and, when `V` lifts boundary data, its
-            own lifting. `None` means neither depends on time. Only supported
-            for scalar spaces, which is all the boundary lifting needs.
+        V: Function space without inhomogeneous boundary conditions. For a
+            space with them, project onto `V.get_orthogonal()` and use
+            `V.from_orthogonal`.
         kind: `ProjectionKind.INTERPOLATION` (the default) matches `ue` at the
             quadrature points, which is the discrete transform and costs one.
             `ProjectionKind.L2` minimises the error in the physical inner
@@ -1697,9 +1604,14 @@ def project(
 
     Returns:
         Coefficient array shaped to V.num_dofs.
+
+    Raises:
+        ValueError: If V, or a component of V, has inhomogeneous boundary
+            conditions.
     """
     from jaxfun.operators import Dot
 
+    _refuse_lifting(V)
     # Coerced up front because the branches below test with `is`, and an
     # uncoerced string compares equal to a StrEnum member without being one.
     kind = ProjectionKind.coerce(kind)
@@ -1711,9 +1623,9 @@ def project(
                 project(cast(sp.Expr, uei), cast(ScalarSpaceType, spaces[i]), kind=kind)
                 for i, uei in enumerate(ue)
             )
-        assert isinstance(V, OrthogonalSpace | DirectSum)
+        assert isinstance(V, OrthogonalSpace | Composite)
         assert isinstance(ue, sp.Expr)
-        return project1D(ue, V, t, kind)
+        return project1D(ue, V, kind)
 
     # The transform gets first refusal, and must, because `form` below cannot
     # even be *built* for a vector `ue` written as a plain SymPy expression:
@@ -1724,18 +1636,12 @@ def project(
         len(get_jaxfunctions(ue if isinstance(ue, sp.Expr) else sum(ue))) == 0
     ):
         assert not isinstance(V, OrthogonalSpace | DirectSum | CartesianProductSpace)
+        s = V.system.base_scalars()
         if V.rank == RankTag.SCALAR:
             assert isinstance(ue, sp.Expr)
-            args = V.system.base_scalars()
-            mesh = V.mesh()
-            if t is not None:
-                args = (V.system.base_time(), *args)
-                mesh = (t, *mesh)
-            uj = lambdify(args, ue)(*mesh)
+            uj = lambdify(s, ue)(*V.mesh())
             uj = jnp.broadcast_to(uj, V.num_quad_points)
         else:
-            assert t is None, "`t` is only supported for scalar spaces"
-            s = V.system.base_scalars()
             # The coefficients are the contravariant components u^i = u·b^i
             bt = V.system.contravariant_base_vectors()
             if V.rank == RankTag.VECTOR:  # VectorTensorProductSpace
@@ -1746,16 +1652,15 @@ def project(
                 assert isinstance(ue, sp.Tuple) and len(ue) == V.num_components
                 uj = (lambdify(s, (uei).doit())(*V.mesh()) for uei in ue)
             uj = jnp.stack([jnp.broadcast_to(ui, V.num_quad_points) for ui in uj])
-        return _forward_at(V, place(uj, V._physical_sharding), t)
+        return V.forward(place(uj, V._physical_sharding))
 
     u = TrialFunction(V)
     v = TestFunction(V)
     if V.rank == RankTag.SCALAR:
-        form = v * (u - _at_time(cast(sp.Expr, ue), V, t))
+        form = v * (u - cast(sp.Expr, ue))
     elif V.rank == RankTag.VECTOR:
         assert isinstance(V, VectorTensorProductSpace)
         assert isinstance(ue, sp.Expr)
-        assert t is None, "`t` is only supported for scalar spaces"
         form = Dot(v, u) - Dot(v, ue)
     else:
         assert isinstance(V, CartesianTensorProductSpace)
@@ -1767,10 +1672,10 @@ def project(
         )
 
     if kind is ProjectionKind.L2:
-        uh = _l2_projection(form, V, t)
+        uh = _l2_projection(form, V)
     else:
         # See `project1D`: `v/sg` cancels the measure, so this is the transform's
         # own metric-free projection rather than the L2 one.
-        uh = _solve_at(form / V.system.sg, V, t)
+        uh = _solve(form / V.system.sg)
 
     return uh.array if isinstance(uh, BlockArray) else uh

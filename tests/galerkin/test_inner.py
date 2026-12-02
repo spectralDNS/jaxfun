@@ -12,8 +12,6 @@ from jaxfun.coordinates import R, get_CoordSys
 from jaxfun.galerkin import (
     CartesianProduct,
     Composite,
-    DirectSum,
-    DirectSumTPS,
     FunctionSpace,
     InnerKind,
     JAXFunction,
@@ -29,7 +27,7 @@ from jaxfun.galerkin.inner import inner, project
 from jaxfun.galerkin.Legendre import Legendre
 from jaxfun.la import BaseMatrix, BlockArray, DiaMatrix, TPMatrices, TPMatrix
 from jaxfun.operators import Div, Dot, Grad
-from jaxfun.typing import GalerkinAssembledForm, ProjectionKind
+from jaxfun.typing import GalerkinAssembledForm
 from jaxfun.utils import ulp
 
 
@@ -165,6 +163,35 @@ def test_inner_two_args_rank_mismatch() -> None:
     T, V = _dirichlet_vector_space(6)
     with pytest.raises(TypeError, match="vector and scalar"):
         inner(TrialFunction(V), TestFunction(T))
+
+
+def test_inner_rejects_non_scalar_integrands() -> None:
+    T, V = _dirichlet_vector_space(4)
+    u = TrialFunction(V)
+    v = TestFunction(V)
+    s = TestFunction(T)
+    with pytest.raises(ValueError, match="is a vector"):
+        inner(Grad(s))
+    with pytest.raises(ValueError, match="is a vector"):
+        inner(TrialFunction(T) * v)
+    # A single contraction of two dyadics is still a dyadic
+    with pytest.raises(ValueError, match="is a dyadic"):
+        inner(Dot(Grad(u), Grad(v)))
+    with pytest.raises(ValueError, match="No TestFunction"):
+        inner(u)
+
+
+def test_inner_keeps_jaxfunction_terms_apart() -> None:
+    V = FunctionSpace(5, Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}})
+    ah = jnp.ones(V.num_dofs)
+    a = JAXFunction(ah, V, name="a")
+    u, v = TrialFunction(V), TestFunction(V)
+    va = cast(Array, inner(v * a))
+    # The terms u v and a v share basis functions, but not their coefficients
+    A, b = inner(3 * v * u + 2 * v * a, kind="system")
+    tol = 10 * ulp(1.0)
+    assert jnp.allclose(cast(Array, A @ ah), 3 * va, atol=tol)
+    assert jnp.allclose(cast(Array, b), -2 * va, atol=tol)
 
 
 # Some data from shenfun
@@ -552,8 +579,9 @@ def test_inner_padding_directsum_resolved(
     # Since the function is well-resolved with 36 modes, we expect no
     # aliasing and thus the same result with or without padding
     assert jnp.linalg.norm(cast(Array, y0) - cast(Array, y1)) < jnp.sqrt(ulp(100))
-    y2 = D.forward(uf.backward() ** 2)
-    y3 = D.forward(uf.backward(N=48) ** 2)
+    O = D.get_orthogonal()
+    y2 = O.forward(uf.backward() ** 2)
+    y3 = O.forward(uf.backward(N=48) ** 2)
     assert jnp.linalg.norm(y2 - y3) < jnp.sqrt(ulp(100))
 
 
@@ -577,8 +605,9 @@ def test_inner_padding_directsumtps_resolved_2d(
     # Since the function is well-resolved with 36 modes, we expect no
     # aliasing and thus the same result with or without padding
     assert jnp.linalg.norm(cast(Array, y0) - cast(Array, y1)) < jnp.sqrt(ulp(100))
-    y2 = T.forward(uf.backward() ** 2)
-    y3 = T.forward(uf.backward(N=(48, 48)) ** 2)
+    O = T.get_orthogonal()
+    y2 = O.forward(uf.backward() ** 2)
+    y3 = O.forward(uf.backward(N=(48, 48)) ** 2)
     assert jnp.linalg.norm(y2 - y3) < jnp.sqrt(ulp(100))
 
 
@@ -793,35 +822,15 @@ def test_linear_form_keeps_its_sign_beside_a_jaxfunction(dims: int) -> None:
     assert jnp.allclose(cast(Array, b), expected, atol=ulp(1000))
 
 
-@pytest.mark.parametrize("route", ("l2", "jaxfunction"))
 @pytest.mark.parametrize("dims", (1, 2))
-def test_project_takes_a_moving_lifting_at_t(dims: int, route: str) -> None:
-    """Projecting at `t` puts a moving boundary lifting at `t` on every route.
-
-    `ue` is representable and meets the boundary data at every time, so the
-    routes that assemble through `inner` -- an L2 projection, or an `ue` holding
-    a JAXFunction -- have to reproduce the transform. Only `t != 0` tells a
-    lifting at `t` apart from one frozen at zero.
-    """
-    t = FunctionSpace(8, Legendre).system.base_time()
-    bcs = {"left": {"D": 0}, "right": {"D": sp.sin(t)}}
-    wall = FunctionSpace(10, Legendre, bcs=bcs, name="Dmove")
-    V = wall if dims == 1 else TensorProduct(wall, Legendre(10, name="Lmove"))
-    x, *y = V.system.base_scalars()
-    bubble = (1 - x**2) * x**2 * (y[0] if y else 1)
-    lifted = x * (1 + x) / 2 * sp.sin(V.system.base_time())
-
-    if route == "jaxfunction":
-        assert isinstance(V, DirectSum | DirectSumTPS)
-        ue = lifted + JAXFunction(bubble, V.get_homogeneous())
-        kind = ProjectionKind.INTERPOLATION
-    else:
-        ue = lifted + bubble
-        kind = ProjectionKind.L2
-
-    got = project(ue, V, t=1.0, kind=kind)
-    expected = project(lifted + bubble, V, t=1.0)
-    assert jnp.allclose(got, expected, atol=ulp(1000)), jnp.abs(got - expected).max()
+def test_project_and_forward_refuse_a_boundary_lifting(dims: int) -> None:
+    """Neither a projection nor a forward transform knows about a lifting."""
+    D = FunctionSpace(6, Legendre, bcs={"left": {"D": 0}, "right": {"D": 1}})
+    V = D if dims == 1 else TensorProduct(D, Legendre(6))
+    with pytest.raises(ValueError, match="get_orthogonal"):
+        project(V.system.base_scalars()[0], V)
+    with pytest.raises(TypeError, match="get_orthogonal"):
+        V.forward(jnp.zeros(V.num_quad_points))
 
 
 def test_inner_merges_terms_that_share_factors():

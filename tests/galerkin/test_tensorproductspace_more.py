@@ -51,7 +51,7 @@ def test_tensorproductspace_cartesian_mesh_with_constant():
     assert jnp.allclose(yc, 2 * rj * jnp.sin(tj))
 
 
-def test_tensorproductspace_forward_directsum():
+def test_tensorproductspace_round_trip_directsum():
     bcs = {"left": {"D": 1}, "right": {"D": 2}}
     F = Legendre.Legendre(5)
     DS = FunctionSpace(5, Legendre.Legendre, bcs=bcs)
@@ -61,7 +61,9 @@ def test_tensorproductspace_forward_directsum():
     # second plain dim)
     hom0 = DS[0]
     U = jax.random.normal(jax.random.PRNGKey(1), shape=(hom0.dim, F.dim))
-    c = T.forward(T.backward(U))  # round trip through forward/backward on DirectSumTPS
+    # Back to physical space with the lifting, forward on the orthogonal space,
+    # and the lifting taken out again.
+    c = T.from_orthogonal(T.get_orthogonal().forward(T.backward(U)))
     assert c.shape == U.shape
     assert jnp.allclose(c, U)
 
@@ -108,14 +110,14 @@ def test_directsum_two_inhomogeneous_bnd_evaluate():
     Dx = FunctionSpace(N, Legendre.Legendre, bcs=bcsx, name="Dx", domain=(0, 1))
     Dy = FunctionSpace(N, Legendre.Legendre, bcs=bcsy, name="Dy", domain=(0, 1))
     T = TensorProduct(Dx, Dy, name="T")
-    uf = project(ue, T)
+    uf = T.from_orthogonal(project(ue, T.get_orthogonal()))
     u0 = T.evaluate(jnp.array([0.5, 0.5]), uf)
     assert abs(u0 - ue.subs({x: 0.5, y: 0.5})) < ulp(100)
 
 
 if __name__ == "__main__":
     # test_tensorproductspace_broadcast_and_evaluate_2d()
-    # test_tensorproductspace_forward_directsum()
+    # test_tensorproductspace_round_trip_directsum()
     # test_tpmatrices_call_and_kron_3d()
     # test_inner_linear_form_3d_outer_products()
     # test_inner_sparse_multivar_path()

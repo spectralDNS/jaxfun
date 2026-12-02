@@ -21,7 +21,7 @@ from jaxfun.galerkin import (
     TensorProduct,
     TensorProductSpace,
 )
-from jaxfun.galerkin.arguments import TestFunction, TrialFunction
+from jaxfun.galerkin.arguments import JAXFunction, TestFunction, TrialFunction
 from jaxfun.galerkin.Fourier import Fourier, RFourier
 from jaxfun.galerkin.inner import inner, project
 from jaxfun.la import BaseMatrix
@@ -135,6 +135,34 @@ def test_truncated_coefficients_evaluate_consistently() -> None:
     assert jnp.abs(R.evaluate(x, cf[:cut]) - expected).max() < ulp(100)
 
 
+def test_nyquist_padding_matches_evaluate() -> None:
+    """A real Nyquist coefficient is c cos(N x / 2) on a finer mesh too."""
+    R = RFourier(8, n_extra=0)
+    c = jnp.zeros(R.N, dtype=complex).at[1].set(0.3 - 0.2j).at[4].set(1.0)
+    x = jnp.linspace(0, 2 * np.pi, 12, endpoint=False)
+    assert jnp.abs(R.backward(c, 12) - R.evaluate(x, c)).max() < ulp(100)
+    assert jnp.abs(R.forward(R.backward(c, 12)) - c).max() < ulp(100)
+
+
+def test_padding_a_truncated_vector_matches_evaluate() -> None:
+    """A vector short of the Nyquist has only interior modes, and none halved."""
+    R = RFourier(8)
+    c = jnp.array([0.0, 1.0])
+    x = jnp.linspace(0, 2 * np.pi, 12, endpoint=False)
+    assert jnp.abs(R.backward(c, 12) - R.evaluate(x, c)).max() < ulp(100)
+
+
+def test_equal_size_with_another_layout_is_not_added() -> None:
+    """Six coefficients with the Nyquist at index 4 (one padding) and at 5 do not
+    combine on the coefficients, so the sum stays symbolic."""
+    A, B = RFourier(8, n_extra=1), RFourier(10, n_extra=0)
+    assert A.N == B.N
+    u = JAXFunction(jnp.zeros(6).at[1].set(1), A)
+    v = JAXFunction(jnp.zeros(6).at[4].set(1), B)
+    assert isinstance(u + v, sp.Add)
+    assert isinstance(u + JAXFunction(jnp.ones(6), A), JAXFunction)
+
+
 def test_complex_samples_are_rejected() -> None:
     """A complex array is refused rather than silently losing its imaginary part."""
     _, R = pair()
@@ -227,7 +255,8 @@ def test_direct_sum_with_inhomogeneous_boundary() -> None:
         D = FunctionSpace(12, Legendre.Legendre, bcs=bc, name="Bd" + tag)
         V = TensorProduct(Fx, D, name="Vb" + tag)
         x, y = V.system.base_scalars()
-        out += [V, project(sp.sin(2 * sp.pi * x / LX) * (1 - y) / 2, V)]
+        ue = sp.sin(2 * sp.pi * x / LX) * (1 - y) / 2
+        out += [V, V.from_orthogonal(project(ue, V.get_orthogonal()))]
     VF, cf, VR, cr = out[0], out[1], out[2], out[3]
 
     assert VR.is_hermitian_half and not VF.is_hermitian_half

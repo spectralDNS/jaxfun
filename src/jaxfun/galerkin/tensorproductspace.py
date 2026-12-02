@@ -1255,7 +1255,7 @@ class DirectSumTPS(TensorProductSpace):
             s: TensorProductSpace(
                 s,
                 self.system,
-                f"{self.name}{i}",
+                tensor_product_symbol.join([i.name for i in s]),
                 leaf=self.leaf,
                 global_index=self.global_index,
                 _token=_tensorproduct_token,

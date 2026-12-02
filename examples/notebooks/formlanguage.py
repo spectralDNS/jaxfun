@@ -247,7 +247,7 @@ def _(mo):
     u(-1, y) = 0, \quad u(1, y) = \frac{(1+y)^2}{4}, \quad u(x, -1) = 0, \quad u(x, 1) = \frac{(1+x)^2}{4},
     $$
 
-    which agree in the four corners, as they must. The tensor product space is $X \otimes Y$:
+    which agree in the four corners, as they must. The tensor product space is $Z = X \otimes Y$:
     """)
     return
 

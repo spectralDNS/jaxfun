@@ -76,7 +76,7 @@ def test_directsumtps_poisson_3d():
     error = jnp.linalg.norm(uj - uej)
     assert error < jnp.sqrt(ulp(1))
 
-    f = T.forward(uj)
+    f = T.from_orthogonal(T.get_orthogonal().forward(uj))
     error = jnp.linalg.norm(f - uh)
     assert error < ulp(1000)
 
@@ -122,13 +122,13 @@ def test_directsumtps_biharmonic_dirichlet_3d():
         error = jnp.linalg.norm(uj - uej)
         assert error < jnp.sqrt(ulp(1))
 
-        f = T.forward(uj)
+        f = T.from_orthogonal(T.get_orthogonal().forward(uj))
         error = jnp.linalg.norm(f - uh)
         assert error < ulp(1000)
     else:
-        uh = project(ue, T)
+        uh = T.from_orthogonal(project(ue, T.get_orthogonal()))
         uj = T.backward(uh)
-        f = T.forward(uj)
+        f = T.from_orthogonal(T.get_orthogonal().forward(uj))
         error = jnp.linalg.norm(f - uh)
         assert error < ulp(1000)
 

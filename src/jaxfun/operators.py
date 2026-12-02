@@ -702,7 +702,10 @@ class Grad(Gradient):
         expr = sp.sympify(expr)
         obj: Self = Expr.__new__(cls, expr)
         obj._expr = expr
-        obj._transpose = False if expr.is_scalar else transpose
+        # An unevaluated vector field, like a TrialFunction or VectorFunction,
+        # is a SymPy Function and so reports is_scalar=True. Its rank is only
+        # known after doit().
+        obj._transpose = transpose and _is_vectorlike(expr.doit())
         return obj
 
     def doit(self, **hints: Any) -> Vector | Dyadic:
@@ -713,8 +716,6 @@ class Grad(Gradient):
 
     @property
     def T(self) -> Grad:
-        if self._expr.doit().is_scalar:
-            return self
         return Grad(self._expr, transpose=not self._transpose)
 
     def __str__(self) -> str:

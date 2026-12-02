@@ -19,10 +19,10 @@ from sympy.core.function import AppliedUndef
 from jaxfun.coordinates import get_system
 from jaxfun.galerkin import TestFunction, TrialFunction
 from jaxfun.galerkin.forms import get_basisfunctions
-from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing, project
+from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing
 from jaxfun.la import BaseMatrix
 from jaxfun.sharding import replicate
-from jaxfun.typing import Array, IntegratorState, ScalarPadding, ScalarSpaceType
+from jaxfun.typing import Array, ScalarPadding, ScalarSpaceType
 from jaxfun.utils import (
     normalize_explicit,
     split_linear_couplings,
@@ -42,6 +42,7 @@ from ._utils import (
     assemble_field_couplings,
     boundary_values,
     coefficient_shape,
+    coefficients_of,
     node_for,
     physical_shape,
     solve_with_options,
@@ -177,9 +178,7 @@ class ConstraintSolver(nnx.Module):
         self._coupling_slots: tuple[int, ...] = nnx.static(_coupling_slots)
         self._couplings: tuple[CoupledOperator, ...] = nnx.data(_coupling_ops)
 
-        self._nonlinear_evaluator: (
-            Callable[[IntegratorState, ScalarPadding], Array] | None
-        ) = None
+        self._nonlinear_evaluator: Callable[..., Array] | None = None
         if self.has_nonlinear:
             if field_order is None:
                 # `solve_field` takes the whole system's coefficient tuple, so
@@ -270,8 +269,7 @@ class ConstraintSolver(nnx.Module):
             # Same reasoning as an evolved field: the stored coefficients are
             # the homogeneous part, so the lifting taken out has to be the one
             # at the time the run starts from.
-            moving = self._boundary is not None
-            return project(init, self.trialspace, t if moving else None)
+            return cast(Array, coefficients_of(init, self.trialspace, t))
         return jnp.asarray(init).reshape(self.trialspace.num_dofs)
 
     def setup(self) -> None:
@@ -317,7 +315,7 @@ class ConstraintSolver(nnx.Module):
         total = apply_field_couplings(self._coupling_slots, self._couplings, states, t)
         if self._nonlinear_evaluator is not None:
             pointwise = self.testspace.scalar_product(
-                self._nonlinear_evaluator(states, physical_shape(self.testspace, N))
+                self._nonlinear_evaluator(states, physical_shape(self.testspace, N), t)
             )
             total = pointwise if total is None else total + pointwise
         forcing = self.forcing_at(t)

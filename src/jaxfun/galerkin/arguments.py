@@ -12,10 +12,13 @@ Key constructs:
 
 from __future__ import annotations
 
+import itertools
+import numbers
 from abc import abstractmethod
+from collections.abc import Sequence
 from enum import Enum, unique
 from functools import partial
-from typing import Any, Literal, Self, TypeVar, cast, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, TypeVar, cast, overload
 
 import jax
 import jax.numpy as jnp
@@ -27,8 +30,9 @@ from sympy.printing.pretty.stringpict import prettyForm
 from sympy.vector import Vector, VectorAdd
 
 from jaxfun.basespace import BaseSpace
-from jaxfun.coordinates import BaseScalar, CoordSys, latex_symbol
+from jaxfun.coordinates import BaseScalar, CoordSys, latex_power, latex_symbol
 from jaxfun.galerkin.cartesianproductspace import (
+    CartesianBaseSpace,
     CartesianProductSpace,
     CartesianTensorProductSpace,
     VectorTensorProductSpace,
@@ -44,13 +48,19 @@ from jaxfun.typing import (
     TestSpaceType,
 )
 
-from .composite import DirectSum
+from .composite import BCGeneric, DirectSum
 from .orthogonal import OrthogonalSpace
 from .tensorproductspace import DirectSumTPS, TensorProductSpace
+
+if TYPE_CHECKING:
+    from .expansion import OrthogonalExpansion
 
 t, x, y, z = sp.symbols("t,x,y,z", real=True)
 
 indices = "ijklmn"
+
+# Default names of unnamed JAXFunctions, so that their printed forms differ
+_jaxfunction_counter = itertools.count()
 
 _CompositeSpaceT = TypeVar(
     "_CompositeSpaceT", bound=CartesianTensorProductSpace | CartesianProductSpace
@@ -90,6 +100,14 @@ def is_jaxfunc_primitive(expr: Basic) -> bool:
     return is_jaxfunc_leaf(expr) or is_derivative_of_jaxfunc_leaf(expr)
 
 
+def _basis_index(f: Any) -> str:
+    """Return the index letter of a basis function, primed for a lifting."""
+    index = indices[f.local_index + f.offset]
+    # A lifting function is numbered by boundary condition, so its index is
+    # unrelated to the index of the homogeneous basis
+    return index + "'" if isinstance(f.functionspace, BCGeneric) else index
+
+
 def get_BasisFunction(
     name: str,
     *,
@@ -127,8 +145,7 @@ def get_BasisFunction(
     # functions
 
     def __str__(cls) -> str:
-        index = indices[cls.local_index + cls.offset]
-        lhs = f"{cls.name}_{index}"
+        lhs = f"{cls.name}_{_basis_index(cls)}"
         rhs = f"({cls.args[0].name})"
         if cls.rank == RankTag.SCALAR:
             return lhs + rhs
@@ -143,9 +160,12 @@ def get_BasisFunction(
     def _sympystr(cls, printer: Any) -> str:
         return cls.__str__()
 
-    def _latex(cls, printer: Any = None, exp: float | None = None) -> str:
-        index = indices[cls.local_index + cls.offset]
-        lhs = f"{latex_symbol(cls.name)}_{index}"
+    def _latex(cls, printer: Any = None, exp: str | None = None) -> str:
+        index = _basis_index(cls)
+        if len(index) > 1:
+            index = f"{{{index}}}"
+        # Braced, since the name may have a subscript of its own, like phi_2
+        lhs = f"{{{latex_symbol(cls.name)}}}_{index}"
         rhs = f"({latex_symbol(cls.args[0].name)})"
         if cls.rank == RankTag.SCALAR:
             s = lhs + rhs
@@ -154,7 +174,7 @@ def get_BasisFunction(
             s = lhs + sup + rhs
         else:
             raise NotImplementedError("Rank > 1 basis functions not supported.")
-        return s if exp is None else f"\\left({s}\\right)^{{{exp}}}"
+        return latex_power(s, exp)
 
     b: AppliedUndef = sp.Function(
         name,
@@ -261,8 +281,48 @@ class BaseFunction(Function):
         return self.__str__()
 
     @abstractmethod
-    def _latex(self, printer: Any = None) -> str:
+    def _latex(self, printer: Any = None, exp: str | None = None) -> str:
         pass
+
+    def _applied(self, arguments: tuple[sp.Expr, ...]) -> Any:
+        """Return the function applied at `arguments`, for SymPy's rebuild."""
+        raise NotImplementedError
+
+
+class _FunctionTag(sp.Dummy):
+    """The last argument of a BaseFunction. It makes each function unique and
+    links back to it, so that SymPy can rebuild it from its args."""
+
+    owner: BaseFunction
+
+    @property
+    def free_symbols(self) -> set[sp.Basic]:
+        # Not a variable: SymPy must never rename or substitute it
+        return set()
+
+
+def _rebuilt(*given: Any) -> BaseFunction | sp.Expr | None:
+    """Return the function SymPy rebuilds from `args` in ``u.func(*u.args)``,
+    or None for an ordinary constructor call.
+
+    The constructor's positional parameters receive the args, the tag last;
+    the parameters after them keep their defaults (None or False), which no
+    SymPy arg can be.
+    """
+    args = tuple(a for a in given if a is not None and a is not False)
+    if args and isinstance(args[-1], _FunctionTag):
+        return args[-1].owner._applied(cast(tuple[sp.Expr, ...], args[:-1]))
+    return None
+
+
+# Names of SymPy's own API that `dir` keeps for an ExpansionFunction. The rest of
+# what it inherits from SymPy still works but is not listed, so that tab
+# completion shows the jaxfun API.
+_SYMPY_NAMES = ("args", "diff", "doit", "free_symbols", "func", "has", "subs")
+# Internal names, typed accessors meant for code rather than interactive use
+# (`get_array` is `array` with the type narrowed by the space), and class
+# attributes SymPy's metaclass sets on each class
+_HIDDEN_NAMES = ("c_names", "default_assumptions", "get_array", "nargs", "own_name")
 
 
 class ExpansionFunction[SpaceT: FunctionSpaceType](BaseFunction):
@@ -297,13 +357,50 @@ class ExpansionFunction[SpaceT: FunctionSpaceType](BaseFunction):
         )
         return f"{name}({self.c_names}; {V.name})"
 
-    def _latex(self, printer: Any = None) -> str:
+    def _latex(self, printer: Any = None, exp: str | None = None) -> str:
         name = self.name
-        if name != self.own_name:
-            assert not isinstance(self.functionspace, DirectSum)
-            if self.functionspace.rank == RankTag.VECTOR:
-                name = r"\mathbf{ {%s} }" % (name,)  # noqa: UP031
-        return f"{name}({self.c_names}; {self.functionspace.name})"
+        if name != self.own_name and self.functionspace.rank == RankTag.VECTOR:
+            name = r"\mathbf{ {%s} }" % (name,)  # noqa: UP031
+        return latex_power(f"{name}({self.c_names}; {self.functionspace.name})", exp)
+
+    def _applied(self, arguments: tuple[sp.Expr, ...]) -> Any:
+        """Return the function applied at `arguments`, for SymPy's rebuild.
+
+        A test or trial function stands for basis functions, so it only exists
+        at its own arguments.
+        """
+        if tuple(arguments) == self.args[:-1]:
+            return self
+        raise NotImplementedError(
+            f"{self.name} stands for the basis functions of "
+            f"{self.functionspace.name}; it cannot be evaluated at, or have its "
+            f"coordinates replaced by, {tuple(arguments)}"
+        )
+
+    def _eval_simplify(self, **kwargs: Any) -> Self:
+        return self
+
+    def __reduce_ex__(self, protocol: Any) -> tuple[Any, ...]:
+        # The tag's link to its owner does not survive pickling, so the function
+        # is rebuilt from its args and attributes rather than its constructor.
+        return (_restore_expansion, (type(self), self.args, dict(vars(self))))
+
+    def __dir__(self) -> list[str]:
+        names = set(_SYMPY_NAMES)
+        for cls in type(self).__mro__:
+            if cls.__module__.startswith("jaxfun"):
+                names.update(cls.__dict__)
+        names.update(self.__dict__)
+        names.difference_update(_HIDDEN_NAMES)
+        return sorted(n for n in names if not n.startswith("_"))
+
+    @property
+    def _iterable(self) -> bool:
+        # SymPy's `iterable` reads this before trying `iter`, which succeeds for
+        # any class with `__getitem__`. Only fields of product spaces have items.
+        return isinstance(
+            self.functionspace, CartesianTensorProductSpace | CartesianProductSpace
+        )
 
     @overload
     def __getitem__(
@@ -370,9 +467,14 @@ class TestFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         cls,
         V: SpaceT,
         name: str | None = None,
+        *rebuild: sp.Expr,
     ) -> Self:
+        if (rebuilt := _rebuilt(V, name, *rebuild)) is not None:
+            return cast(Self, rebuilt)
         coors = V.system
-        obj: Self = Function.__new__(cls, *(list(coors._cartesian_xyz) + [sp.Dummy()]))
+        tag = _FunctionTag()
+        obj: Self = Function.__new__(cls, *coors._cartesian_xyz, tag)
+        tag.owner = obj
         obj.argument = ArgumentTag.TEST
 
         _composite = (
@@ -429,12 +531,15 @@ class TrialFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         V: SpaceT,
         name: str | None = None,
         transient: bool = False,
+        *rebuild: sp.Expr,
     ) -> Self:
+        if (rebuilt := _rebuilt(V, name, transient, *rebuild)) is not None:
+            return cast(Self, rebuilt)
         coors = V.system
         time_arg = [coors.base_time()] if transient else []
-        obj: Self = Function.__new__(
-            cls, *(list(coors._cartesian_xyz) + time_arg + [sp.Dummy()])
-        )
+        tag = _FunctionTag()
+        obj: Self = Function.__new__(cls, *coors._cartesian_xyz, *time_arg, tag)
+        tag.owner = obj
         obj.functionspace = V
         if isinstance(V, CartesianProductSpace | CartesianTensorProductSpace):
             if name is None:
@@ -507,23 +612,119 @@ class TrialFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         return comp_fun(cast(ComputationalSpaceType, fspace))
 
 
-class ScalarFunction(BaseFunction):
+def _restore_expansion(
+    cls: type[ExpansionFunction], args: tuple[sp.Basic, ...], state: dict[str, Any]
+) -> ExpansionFunction:
+    obj = Function.__new__(cls, *args)
+    if _is_new(obj):
+        obj.__dict__.update(state)
+        cast(_FunctionTag, args[-1]).owner = obj
+    return obj
+
+
+def _is_new(obj: BaseFunction) -> bool:
+    """Return True unless SymPy's cache returned `obj` already built, e.g., to
+    a restore in the process that created it, which must not overwrite it."""
+    return "name" not in vars(obj)
+
+
+class _PlaceholderFunction(BaseFunction):
+    """Physical-domain field placeholder u(x, y, ..) of a coordinate system.
+
+    SymPy rebuilds it from its args through the `_FunctionTag` last among them,
+    as for ExpansionFunction.
+    """
+
+    system: CoordSys
+
+    def __new__(cls, name: str, system: CoordSys, *rebuild: sp.Expr) -> Self:
+        if (rebuilt := _rebuilt(name, system, *rebuild)) is not None:
+            return cast(Self, rebuilt)
+        return cls._from_parts(name.lower(), system, _FunctionTag())
+
+    @classmethod
+    def _from_parts(
+        cls,
+        name: str,
+        system: CoordSys,
+        tag: _FunctionTag,
+        arguments: Sequence[sp.Expr] | None = None,
+    ) -> Self:
+        """Build the placeholder from its name, system and the tag that makes
+        it unique, applied at `arguments` (by default its own coordinates)."""
+        own = tuple(system._cartesian_xyz)
+        arguments = own if arguments is None else tuple(arguments)
+        obj: Self = Function.__new__(cls, *arguments, tag)
+        if not _is_new(obj):
+            return obj
+        obj.system = system
+        obj.name = name
+        if arguments == own:
+            tag.owner = obj
+        return obj
+
+    def _applied(self, arguments: tuple[sp.Expr, ...]) -> Self:
+        """Return the placeholder applied at `arguments`, as for
+        ``u.subs(x, 1)``."""
+        arguments = tuple(sp.sympify(a) for a in arguments)
+        if arguments == self.args[:-1]:
+            return self
+        if len(arguments) != len(self.args) - 1:
+            raise ValueError(f"{self.name} takes {len(self.args) - 1} arguments")
+        tag = cast(_FunctionTag, self.args[-1])
+        return type(self)._from_parts(self.name, self.system, tag, arguments)
+
+    def _computational_arguments(self) -> tuple[sp.Expr, ...]:
+        """Return the computational coordinates the placeholder is applied at.
+
+        Raises:
+            NotImplementedError: If the placeholder is applied away from its own
+                coordinates in a curvilinear system, which would need the
+                inverse of the coordinate map.
+        """
+        system = self.system
+        arguments = self.args[:-1]
+        if arguments == tuple(system._cartesian_xyz):
+            return tuple(system.base_scalars())
+        if not system.is_cartesian:
+            raise NotImplementedError(
+                f"{self.name}{arguments} cannot be written in the computational "
+                f"coordinates of the curvilinear system {system._name}"
+            )
+        return tuple(a.xreplace(system._map_xyz_to_base_scalar) for a in arguments)
+
+    def _eval_simplify(self, **kwargs: Any) -> Self:
+        return self
+
+    def __reduce_ex__(self, protocol: Any) -> tuple[Any, ...]:
+        # The tag's link to its owner does not survive pickling, so pass the
+        # name and system explicitly.
+        return (
+            _restore_placeholder,
+            (type(self), self.name, self.system, self.args[-1], self.args[:-1]),
+        )
+
+
+def _restore_placeholder(
+    cls: type[_PlaceholderFunction],
+    name: str,
+    system: CoordSys,
+    tag: _FunctionTag,
+    arguments: Sequence[sp.Expr],
+) -> _PlaceholderFunction:
+    owner = cls._from_parts(name, system, tag)
+    return owner._applied(tuple(arguments))
+
+
+class ScalarFunction(_PlaceholderFunction):
     """Physical-domain scalar field placeholder u(x, y, ..) with mapping support.
 
     Calling .doit() returns the computational-domain representation U(X, Y, ..)
     """
 
-    system: CoordSys
-
-    def __new__(cls, name: str, system: CoordSys) -> Self:
-        obj: Self = Function.__new__(cls, *(list(system._cartesian_xyz) + [sp.Dummy()]))
-        obj.system = system
-        obj.name = name.lower()
-        return obj
-
     def doit(self, **hints: Any) -> AppliedUndef:
         """Return function in computational domain"""
-        return Function(self.name.upper())(*self.system.base_scalars())  # ty:ignore[call-non-callable]
+        return Function(self.name.upper())(*self._computational_arguments())  # ty:ignore[call-non-callable]
 
     @property
     def arg_str(self) -> str:
@@ -532,24 +733,16 @@ class ScalarFunction(BaseFunction):
     def __str__(self) -> str:
         return f"{self.name}{self.arg_str}"
 
-    def _latex(self, printer: Any = None) -> str:  # prob always want latex here?
-        return f"{latex_symbol(self.name)}{self.arg_str}"
+    def _latex(self, printer: Any = None, exp: str | None = None) -> str:
+        return latex_power(f"{latex_symbol(self.name)}{self.arg_str}", exp)
 
 
-class VectorFunction(BaseFunction):
+class VectorFunction(_PlaceholderFunction):
     """Physical-domain vector field placeholder v(x, y, ..).
 
     The .doit() method builds a VectorAdd of component scalar Functions
     times basis vectors in the computational domain.
     """
-
-    system: CoordSys
-
-    def __new__(cls, name: str, system: CoordSys) -> Self:
-        obj: Self = Function.__new__(cls, *(list(system._cartesian_xyz) + [sp.Dummy()]))
-        obj.system = system
-        obj.name = name.lower()
-        return obj
 
     def __str__(self) -> str:
         return "\033[1m%s\033[0m" % (self.name,) + str(self.args[:-1])  # noqa: UP031
@@ -557,16 +750,16 @@ class VectorFunction(BaseFunction):
     def doit(self, **hints: Any) -> VectorAdd:
         """Return function in computational domain"""
         vn = self.system._variable_names
+        arguments = self._computational_arguments()
         return VectorAdd.fromiter(
-            Function(f"{self.name.upper()}_{latex_symbol(vn[i])}")(
-                *self.system.base_scalars()
-            )  # ty:ignore[call-non-callable]
+            Function(f"{self.name.upper()}_{latex_symbol(vn[i])}")(*arguments)  # ty:ignore[call-non-callable]
             * bi
             for i, bi in enumerate(self.system.base_vectors())
         )
 
-    def _latex(self, printer: Any = None) -> str:
-        return r"\mathbf{{%s}}" % (latex_symbol(self.name),) + str(self.args[:-1])  # noqa: UP031
+    def _latex(self, printer: Any = None, exp: str | None = None) -> str:
+        s = r"\mathbf{{%s}}" % (latex_symbol(self.name),) + str(self.args[:-1])  # noqa: UP031
+        return latex_power(s, exp)
 
 
 class Jaxc(sp.Dummy):
@@ -640,6 +833,7 @@ def get_JAXFunction(
     name: str,
     *,
     array: Array,
+    jaxfunction: JAXFunction,
     global_index: int,
     rank: RankTag,
     functionspace: FunctionSpaceType,
@@ -654,6 +848,9 @@ def get_JAXFunction(
     Args:
         name: Base name (usually space.fun_str).
         array: JAXFunction array of coefficients.
+        jaxfunction: The JAXFunction the node stands for. It is part of the
+            node's identity, so nodes of different JAXFunctions never compare
+            equal, even with equal names and spaces.
         global_index: Global component index for vector-valued spaces.
         rank: Tensor rank of the overall function space (0 or 1).
         functionspace: Parent function space object.
@@ -686,7 +883,7 @@ def get_JAXFunction(
     def _sympystr(cls, printer: Any) -> str:
         return cls.__str__()
 
-    def _latex(cls, printer: Any = None, exp: float | None = None) -> str:
+    def _latex(cls, printer: Any = None, exp: str | None = None) -> str:
         lhs = f"{latex_symbol(cls.name)}"
         if cls.rank == RankTag.SCALAR:
             rhs = f"({cls.args[0]})" if len(cls.args) == 1 else f"{cls.args}"
@@ -697,11 +894,12 @@ def get_JAXFunction(
             s = lhs + sup + rhs
         else:
             raise NotImplementedError("Rank > 1 basis functions not supported.")
-        return s if exp is None else f"\\left({s}\\right)^{{{exp}}}"
+        return latex_power(s, exp)
 
     b: AppliedUndef = sp.Function(
         name,
         array=array,
+        jaxfunction=jaxfunction,
         global_index=global_index,
         rank=rank,
         functionspace=functionspace,
@@ -734,6 +932,14 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     The higher dimensional cases (tensor product spaces, vector-valued spaces)
     are handled similarly with different definitions of the basis functions.
 
+    A JAXFunction created in a space with inhomogeneous boundary conditions (a
+    DirectSum) lives in the orthogonal space of V, with the boundary lifting
+    added to its coefficients. The function is the same, but ``array`` then
+    holds all the orthogonal coefficients and not only those of the
+    homogeneous part. A space with time-dependent boundary conditions is
+    refused, since the lifting depends on a time the JAXFunction does not
+    carry.
+
     Examples:
         >>> import jax.numpy as jnp
         >>> from jaxfun.galerkin import Chebyshev, inner
@@ -748,46 +954,250 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         >>> a = inner(u * v)
         >>> assert jnp.all(b == a @ w.array)
 
+    The sum or difference of two different JAXFunctions is computed on the
+    coefficients and is a new JAXFunction of the same size, as is
+    ``u.scale(c)``. It lives in the space of the operands when they share one,
+    and otherwise in their common orthogonal space. Any other operation stays
+    symbolic, including ``2 * u``, ``u + u`` and products of JAXFunctions.
+
+        >>> w2 = w.scale(2) - w
+        >>> assert jnp.all(w2.array == w.array)
+
     Args:
         array: JAX array of coefficients.
         V: Function space instance.
-        name: Optional name for the JAXFunction object.
+        name: Optional name for the JAXFunction object. Unnamed JAXFunctions
+            are named jf0, jf1, ... in order of creation.
     """
 
     array: Array | tuple[Array, ...]
     argument: Literal[ArgumentTag.JAXFUNC]
     functionspace: SpaceT
 
+    @overload
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: DirectSum,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> JAXFunction[OrthogonalSpace]: ...
+    @overload
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: DirectSumTPS,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> JAXFunction[TensorProductSpace]: ...
+    @overload
     def __new__(
         cls,
         array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
         V: SpaceT,
         name: str | None = None,
-    ) -> Self:
+        *rebuild: sp.Expr,
+    ) -> Self: ...
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: Any,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> Any:
         from .inner import project
 
-        coors: CoordSys = V.system
-        obj: Self = Function.__new__(cls, *(list(coors._cartesian_xyz) + [sp.Dummy()]))
+        if (rebuilt := _rebuilt(array, V, name, *rebuild)) is not None:
+            return rebuilt
 
+        if has_time_dependent_bcs(cast(FunctionSpaceType, V)):
+            raise ValueError(
+                f"{V.name} has time-dependent boundary conditions, so a function "
+                "in it is only defined at a given time. Use its orthogonal space, "
+                "V.get_orthogonal(), with the coefficients at that time, "
+                "V.to_orthogonal(c, t)."
+            )
+        # A function in a space that lifts boundary data lives on its orthogonal
+        # space, which is also where an expression is projected: a projection
+        # knows nothing of boundary conditions.
+        W = V.get_orthogonal() if has_boundary_lifting(V) else V
         if isinstance(array, sp.Expr | sp.Tuple):
             if cast(FunctionSpaceType, V).rank == RankTag.VECTOR:
                 assert isinstance(array, sp.Expr)
-                array = project(array, cast(VectorTensorProductSpace, V))
+                array = project(array, cast(VectorTensorProductSpace, W))
             else:
                 if isinstance(array, sp.Expr):
-                    array = project(array, cast(ScalarSpaceType, V))
+                    array = project(array, cast(ScalarSpaceType, W))
                 else:
                     array = project(
                         array,
-                        cast(CartesianTensorProductSpace | CartesianProductSpace, V),
+                        cast(CartesianTensorProductSpace | CartesianProductSpace, W),
                     )
+            if W is not V:
+                # Through V and back, so that the function satisfies the
+                # boundary conditions of V exactly.
+                array = coefficients_from_orthogonal(V, array)
 
+        if W is not V:
+            array = orthogonal_coefficients(V, array)
+            V = W
+
+        name = name if name is not None else f"jf{next(_jaxfunction_counter)}"
+        return cls._from_parts(array, V, name, _FunctionTag())
+
+    @classmethod
+    def _from_parts(
+        cls,
+        array: Array | tuple[Array, ...],
+        V: SpaceT,
+        name: str,
+        tag: _FunctionTag,
+        arguments: Sequence[sp.Expr] | None = None,
+    ) -> Self:
+        """Build the JAXFunction from its coefficients, space, name and the tag
+        that makes it unique, applied at `arguments` (by default its own
+        coordinates)."""
+        coors: CoordSys = V.system
+        own = tuple(coors._cartesian_xyz)
+        arguments = own if arguments is None else tuple(arguments)
+        obj: Self = Function.__new__(cls, *arguments, tag)
+        if not _is_new(obj):
+            return obj
         obj.array = array
         obj.functionspace = V
         obj.argument = ArgumentTag.JAXFUNC
-        obj.name = name if name is not None else "JAXFunction"
+        obj.name = name
         obj.own_name = "JAXFunction"
+        if arguments == own:
+            tag.owner = obj
         return obj
+
+    def _applied(self, arguments: tuple[sp.Expr, ...]) -> sp.Expr:
+        """Return the function applied at `arguments`: its value when they are
+        all numbers, as for ``u.subs(x, 0.5)``.
+
+        Numbers for only some of the coordinates, as for ``u.subs(x, 0.5)`` in
+        2D, give the function with those coordinates fixed. It is the step
+        SymPy takes on the way to a point, and only takes further substitution.
+
+        Raises:
+            NotImplementedError: If an argument is neither a number nor the
+                function's own coordinate, as for ``u.subs(x, -x)``.
+        """
+        arguments = tuple(sp.sympify(a) for a in arguments)
+        own = self.args[:-1]
+        if arguments == own:
+            return self
+        if len(arguments) != len(own):
+            raise ValueError(f"{self.name} takes {len(own)} arguments")
+        if not all(a.is_number or a == o for a, o in zip(arguments, own)):
+            raise NotImplementedError(
+                f"{self.name} can only have its coordinates replaced by numbers, "
+                f"not by {arguments}"
+            )
+        if all(a.is_number for a in arguments):
+            return self._value_at(arguments)
+        return JAXFunction._from_parts(
+            self.array,
+            self.functionspace,
+            self.name,
+            cast(_FunctionTag, self.args[-1]),
+            arguments,
+        )
+
+    def _at_own_coordinates(self) -> bool:
+        """Return False if some coordinates are fixed, as by ``u.subs(x, 0.5)``
+        in 2D."""
+        return self.args[:-1] == tuple(self.functionspace.system._cartesian_xyz)
+
+    def _require_own_coordinates(self, operation: str) -> None:
+        """Raise if some coordinates are fixed, which `operation` would
+        silently ignore."""
+        if not self._at_own_coordinates():
+            raise NotImplementedError(
+                f"{operation} is not supported for {self}, which is {self.name} "
+                "with some coordinates fixed; substitute numbers for all of them "
+                "to evaluate it"
+            )
+
+    def __reduce_ex__(self, protocol: Any) -> tuple[Any, ...]:
+        # The tag's link to its JAXFunction does not survive pickling, so pass
+        # the coefficients and space explicitly.
+        return (
+            _restore_jaxfunction,
+            (self.array, self.functionspace, self.name, self.args[-1], self.args[:-1]),
+        )
+
+    def evalf(
+        self,
+        n: int = 15,
+        subs: dict | None = None,
+        maxn: int = 100,
+        chop: bool = False,
+        strict: bool = False,
+        quad: str | None = None,
+        verbose: bool = False,
+    ) -> sp.Expr:
+        """Return the value at the point given by `subs`, or the function
+        itself when no point is given.
+
+        Args:
+            n: Number of significant digits.
+            subs: Values of all the coordinates, e.g. ``{x: 0.5}``.
+            maxn, chop, strict, quad, verbose: As for SymPy's ``evalf``.
+        """
+        if subs is None:
+            return self
+        return cast(sp.Expr, self.subs(subs)).evalf(
+            n, maxn=maxn, chop=chop, strict=strict, quad=quad, verbose=verbose
+        )
+
+    n = evalf
+
+    @property
+    def c_names(self) -> str:
+        # The arguments it is applied at, its own coordinates unless substituted
+        return ", ".join(str(a) for a in self.args[:-1])
+
+    def _sympyrepr(self, printer: Any) -> str:
+        return f"JAXFunction({', '.join(printer._print(a) for a in self.args)})"
+
+    @property
+    def dim(self) -> int:
+        """Dimension of the function space, the number of coefficients."""
+        return self.functionspace.dim
+
+    @property
+    def num_dofs(self) -> int | tuple[int, ...] | tuple[tuple[int, ...], ...]:
+        """Number of coefficients, per axis for a tensor product space."""
+        return self.functionspace.num_dofs
+
+    @property
+    def dims(self) -> int:
+        """Number of spatial dimensions."""
+        return self.functionspace.dims
+
+    def _value_at(self, coordinates: Sequence[sp.Expr]) -> sp.Expr:
+        """Return the value at a point, as a SymPy number (vector for a vector
+        function)."""
+        V = cast(FunctionSpaceType, self.functionspace)
+        if not V.system._is_cartesian:
+            raise NotImplementedError(
+                f"{self.name} lives in curvilinear coordinates; evaluate it with "
+                "u(points) at computational coordinates instead"
+            )
+        point = jnp.array([[float(c) for c in coordinates]])
+        values = self(point[0, 0] if V.dims == 1 else point)
+        values = jnp.ravel(values)
+        numbers = [
+            sp.Float(float(v)) if not jnp.iscomplexobj(v) else sp.sympify(complex(v))
+            for v in values
+        ]
+        if V.rank == RankTag.VECTOR:
+            return VectorAdd.fromiter(
+                c * b for c, b in zip(numbers, V.system.base_vectors(), strict=True)
+            )
+        return numbers[0]
 
     @overload
     def get_array(self: JAXFunction[_CompositeSpaceT]) -> tuple[Array, ...]: ...
@@ -797,15 +1207,17 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         return self.array
 
     def backward(self, N: Padding = None) -> Array:
+        self._require_own_coordinates("backward")
         return self.functionspace.backward(self.array, N=N)  # ty: ignore[invalid-argument-type]
 
     def doit(self, **hints: Any) -> Expr | AppliedUndef:
+        self._require_own_coordinates("Use in a weak form (doit)")
         hints["linear"] = hints.get("linear", False)
         V = cast(FunctionSpaceType, self.functionspace)
 
         if hints.get("linear", True):
             trial = TrialFunction(V).doit()
-            offset = 1 if isinstance(V, OrthogonalSpace | DirectSum) else V.dims
+            offset = 1 if isinstance(V, OrthogonalSpace) else V.dims
             local_indices = slice(offset, 2 * offset)
             global_index = 0
             hat = f"\\hat{{{self.name}}}"
@@ -846,6 +1258,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
             return get_JAXFunction(
                 self.name,
                 array=cast(Array, self.array),
+                jaxfunction=self,
                 global_index=0,
                 rank=RankTag.SCALAR,
                 functionspace=V,
@@ -860,6 +1273,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                 get_JAXFunction(
                     "".join((self.name, "^{(", str(i), ")}")),
                     array=self.array[i],
+                    jaxfunction=self,
                     global_index=i,
                     rank=RankTag.SCALAR,
                     functionspace=V[i],
@@ -875,13 +1289,94 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                 "Unranked Composite space not supported for nonlinear expansion."
             )
 
+    def to_orthogonal(self, name: str | None = None) -> JAXFunction:
+        """Return the same function as a JAXFunction in the orthogonal basis.
+
+        The boundary conditions of the space are no longer imposed.
+        """
+        self._require_own_coordinates("to_orthogonal")
+        V = cast(FunctionSpaceType, self.functionspace)
+        return JAXFunction(
+            orthogonal_coefficients(V, self.array), V.get_orthogonal(), name=name
+        )
+
+    def to_expansion(self) -> OrthogonalExpansion:
+        """Return the function as an OrthogonalExpansion, for exact arithmetic
+        that changes the number of basis functions (products, ``x * u``).
+
+        The expansion is in the orthogonal basis of the space. Only 1D spaces
+        are supported.
+        """
+        from .expansion import OrthogonalExpansion
+
+        if self.functionspace.dims != 1:
+            raise ValueError("Only 1D spaces supported for expansion")
+
+        return OrthogonalExpansion.from_jaxfunction(self)
+
+    def _linear_combination(
+        self, other: JAXFunction, a: complex = 1, b: complex = 1
+    ) -> JAXFunction | None:
+        """Return ``a*self + b*other`` as a JAXFunction.
+
+        The result lives in the space of the operands when they share one, and
+        otherwise in their common orthogonal space.
+
+        Returns:
+            The combination, or None when an operand has some coordinates
+            fixed, or the operands have no common orthogonal space of the same
+            size.
+        """
+        if not (self._at_own_coordinates() and other._at_own_coordinates()):
+            return None
+        U = cast(FunctionSpaceType, self.functionspace)
+        V = cast(FunctionSpaceType, other.functionspace)
+        if U is V:
+            return JAXFunction(_axpby(a, self.array, b, other.array), U)
+        W = U.get_orthogonal()
+        if orthogonal_signature(W) != orthogonal_signature(V.get_orthogonal()):
+            return None
+        return JAXFunction(
+            _axpby(
+                a,
+                orthogonal_coefficients(U, self.array),
+                b,
+                orthogonal_coefficients(V, other.array),
+            ),
+            W,
+        )
+
+    def scale(self, c: complex | Array) -> JAXFunction:
+        """Return ``c*self`` as a JAXFunction."""
+        self._require_own_coordinates("scale")
+        V = cast(FunctionSpaceType, self.functionspace)
+        return JAXFunction(jax.tree.map(lambda x: c * x, self.array), V)
+
+    # Only `+` and `-` between two different JAXFunctions are computed on the
+    # coefficients. SymPy's own algorithms combine an expression with numbers
+    # and with itself through these operators and rely on `1*u` being `u` and
+    # `u - u` being 0; a new JAXFunction there makes, e.g., pattern matching in
+    # `integrate` run forever.
+    def __add__(self, other: Any) -> Any:
+        if isinstance(other, JAXFunction) and other is not self:
+            result = self._linear_combination(other)
+            if result is not None:
+                return result
+        return super().__add__(other)
+
+    def __sub__(self, other: Any) -> Any:
+        if isinstance(other, JAXFunction) and other is not self:
+            result = self._linear_combination(other, 1, -1)
+            if result is not None:
+                return result
+        return super().__sub__(other)
+
     @overload
     def __matmul__(
         self: JAXFunction[_CompositeSpaceT], a: tuple[Array, ...]
     ) -> tuple[Array, ...]: ...
     @overload
     def __matmul__(self: JAXFunction[_ScalarSpaceT], a: Array) -> Array: ...
-    @jax.jit(static_argnums=0)
     def __matmul__(self, a: Array | tuple[Array, ...]) -> Array | tuple[Array, ...]:
         if isinstance(self.array, tuple):
             assert isinstance(a, tuple) and len(self.array) == len(a)
@@ -895,7 +1390,6 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     ) -> tuple[Array, ...]: ...
     @overload
     def __rmatmul__(self: JAXFunction[_ScalarSpaceT], a: Array) -> Array: ...
-    @jax.jit(static_argnums=0)
     def __rmatmul__(self, a: Array | tuple[Array, ...]) -> Array | tuple[Array, ...]:
         if isinstance(self.array, tuple):
             assert isinstance(a, tuple) and len(self.array) == len(a)
@@ -903,22 +1397,25 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         assert isinstance(a, Array)
         return a @ self.array
 
-    @jax.jit(static_argnums=0)
-    def __call__(self, x: Array) -> Array:
+    def __call__(self, x: float | Array) -> Array:
         """Evaluate the JAXFunction at given points x in the physical domain.
 
         Args:
             x: Coordinates (N, d). Created, e.g., by calling
                 self.functionspace.flatmesh().
         """
+        self._require_own_coordinates("Evaluation at points")
         V = cast(FunctionSpaceType, self.functionspace)
-        if isinstance(V, OrthogonalSpace | DirectSum):
+        if isinstance(V, OrthogonalSpace):
             return V.evaluate(x, cast(Array, self.array))
 
+        x = jnp.asarray(x)
         if isinstance(V, TensorProductSpace):
             z = V.evaluate(x, cast(Array, self.array))
         else:
-            z = V.evaluate(x, cast(tuple[Array, ...], self.array))
+            # A JAXFunction never lives in a DirectSum
+            W = cast(CartesianTensorProductSpace | CartesianProductSpace, V)
+            z = W.evaluate(x, cast(tuple[Array, ...], self.array))
 
         if V.rank == RankTag.SCALAR:
             return jnp.expand_dims(z, -1)
@@ -933,7 +1430,133 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
             kind: Mesh type (quadrature, uniform).
             N: Optional padding for the number of points in each dimension.
         """
+        self._require_own_coordinates("evaluate_mesh")
         return self.functionspace.evaluate_mesh(self.array, kind=kind, N=N)  # ty:ignore[invalid-argument-type]
+
+
+def _restore_jaxfunction(
+    array: Array | tuple[Array, ...],
+    V: Any,
+    name: str,
+    tag: _FunctionTag,
+    arguments: Sequence[sp.Expr],
+) -> JAXFunction:
+    owner = JAXFunction._from_parts(array, V, name, tag)
+    if tuple(arguments) == owner.args[:-1]:
+        return owner
+    return cast(JAXFunction, owner._applied(tuple(arguments)))
+
+
+def has_boundary_lifting(V: FunctionSpaceType) -> bool:
+    """Return True if V, or a component of V, has inhomogeneous boundary
+    conditions (a DirectSum or DirectSumTPS)."""
+    if isinstance(V, CartesianBaseSpace):
+        return any(has_boundary_lifting(space) for space in V.flatten())
+    return isinstance(V, DirectSum | DirectSumTPS)
+
+
+def has_time_dependent_bcs(V: FunctionSpaceType) -> bool:
+    """Return True if V, or a component of V, has boundary values that depend
+    on time."""
+    if isinstance(V, CartesianBaseSpace):
+        return any(has_time_dependent_bcs(space) for space in V.flatten())
+    if isinstance(V, DirectSumTPS):
+        return V.lifting.is_transient
+    if isinstance(V, DirectSum):
+        return V.bcs.has_time(V.system.base_time())
+    return False
+
+
+def _check_time_independent(V: FunctionSpaceType) -> None:
+    if has_time_dependent_bcs(V):
+        raise ValueError(
+            f"{V.name} has time-dependent boundary conditions, so its "
+            "coefficients have no orthogonal counterpart without a time `t`."
+        )
+
+
+def orthogonal_coefficients(
+    V: FunctionSpaceType, c: Array | tuple[Array, ...], t: float | Array | None = None
+) -> Array | tuple[Array, ...]:
+    """Return the coefficients c of V in V's orthogonal basis, with boundary
+    values evaluated at time t.
+
+    Raises:
+        ValueError: If V has time-dependent boundary conditions and t is None.
+    """
+    if t is None:
+        _check_time_independent(V)
+    if isinstance(V, CartesianBaseSpace):
+        return tuple(
+            cast(Array, orthogonal_coefficients(space, c[i], t))
+            for i, space in enumerate(V.flatten())
+        )
+    if isinstance(V, DirectSum | DirectSumTPS):
+        return V.to_orthogonal(cast(Array, c), t)
+    return V.to_orthogonal(cast(Array, c))
+
+
+def coefficients_from_orthogonal(
+    V: FunctionSpaceType, a: Array | tuple[Array, ...], t: float | Array | None = None
+) -> Array | tuple[Array, ...]:
+    """Return the coefficients of V for the function with coefficients a in V's
+    orthogonal basis, with boundary values evaluated at time t.
+
+    The inverse of `orthogonal_coefficients` for a function that satisfies the
+    boundary conditions of V; any other function is first brought into V.
+
+    Raises:
+        ValueError: If V has time-dependent boundary conditions and t is None.
+    """
+    if t is None:
+        _check_time_independent(V)
+    if isinstance(V, CartesianBaseSpace):
+        return tuple(
+            cast(Array, coefficients_from_orthogonal(space, a[i], t))
+            for i, space in enumerate(V.flatten())
+        )
+    if isinstance(V, DirectSum | DirectSumTPS):
+        return V.from_orthogonal(cast(Array, a), t)
+    return V.from_orthogonal(cast(Array, a))
+
+
+def orthogonal_signature(V: FunctionSpaceType) -> tuple[Any, ...]:
+    """Return what identifies the orthogonal space V up to its name.
+
+    Two orthogonal spaces with equal signatures have the same basis functions,
+    so coefficients in one are coefficients in the other.
+    """
+    if isinstance(V, CartesianBaseSpace):
+        return (V.system, tuple(orthogonal_signature(s) for s in V.flatten()))
+    if isinstance(V, TensorProductSpace):
+        return (V.system, tuple(orthogonal_signature(s) for s in V.basespaces))
+    parameters = getattr(V, "parameters", {})
+    # An RFourier stores n_real wavenumbers among its N coefficients, the rest
+    # padding, so equal N does not mean equal layout
+    n_real = getattr(V, "n_real", None)
+    return (type(V), tuple(parameters.items()), V.domain, V.system, V.N, n_real)
+
+
+def _is_number(c: Any) -> bool:
+    if isinstance(c, bool):
+        return False
+    if isinstance(c, numbers.Number):
+        return True
+    if isinstance(c, sp.Basic):
+        return bool(c.is_number)
+    return isinstance(c, Array) and c.ndim == 0
+
+
+def _as_number(c: Any) -> Any:
+    if isinstance(c, sp.Basic):
+        return float(c) if c.is_real else complex(c)
+    return c
+
+
+def _axpby(
+    a: complex, x: Array | tuple[Array, ...], b: complex, y: Array | tuple[Array, ...]
+) -> Array | tuple[Array, ...]:
+    return jax.tree.map(lambda xi, yi: a * xi + b * yi, x, y)
 
 
 def evaluate_jaxfunction_expr_quad(

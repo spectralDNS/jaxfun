@@ -22,7 +22,13 @@ from typing import Protocol, TypeGuard
 import sympy as sp
 from sympy.core.function import AppliedUndef
 
-from jaxfun.coordinates import BaseTime, CoordSys, get_system as get_system
+from jaxfun.coordinates import (
+    BaseTime,
+    CoordSys,
+    _is_tensorlike,
+    _is_vectorlike,
+    get_system as get_system,
+)
 from jaxfun.typing import (
     CoeffDict,
     FunctionSpaceType,
@@ -258,11 +264,12 @@ def split(forms: sp.Expr) -> ResultDict:
         optional 'coeff' and 'multivar' entries.
 
     Raises:
-        AssertionError: If no test function is found.
+        ValueError: If no test function is found, or a term is not a scalar.
         RuntimeError: If term cannot be separated.
     """
     v, _ = get_basisfunctions(forms)
-    assert v is not None, "A test function is required"
+    if v is None:
+        raise ValueError("No TestFunction found in expression")
     v = unwrap_single_testfunction(v)
     assert _has_functionspace(v)
     V = v.functionspace
@@ -309,10 +316,21 @@ def split(forms: sp.Expr) -> ResultDict:
         return d
 
     result = ResultDict(linear=[], bilinear=[])
-    for arg in sp.Add.make_args(forms):
-        basisfunctions = get_basisfunctions(arg)
+    for term in sp.Add.make_args(forms):
+        basisfunctions = get_basisfunctions(term)
         bilinear = basisfunctions[1] not in (None, set())
-        arg = arg.doit(linear=not (bilinear or check_if_nonlinear_in_jaxfunction(arg)))
+        arg = term.doit(
+            linear=not (bilinear or check_if_nonlinear_in_jaxfunction(term))
+        )
+        if _is_tensorlike(arg):
+            # Only the evaluated term reveals its rank. Caught here, since
+            # factor() below may never return for a vector or dyadic.
+            rank = "vector" if _is_vectorlike(arg) else "dyadic"
+            raise ValueError(
+                f"The integrand must be a scalar, but the term {term} is a "
+                f"{rank}. Contract vectors and dyadics with Dot or Contract, or "
+                "use inner(a, b)."
+            )
         if getattr(V.system, "symbolic_metric", False):
             # Expanding first lets the powers of the symbol g combine, so a form
             # scaled by a power of sqrt(g) is polynomial before g is made
@@ -375,6 +393,11 @@ def add_result(
         # single one to sum into. Kept apart, the terms are assembled
         # separately and add up to the same thing.
         if _nonseparable_kinds(g) != kinds:
+            continue
+        # A term linear in a JAXFunction is assembled into the right hand side
+        # with the scale of its Jaxc, and a bilinear term into the matrix with
+        # its number. One coefficient cannot hold both.
+        if sp.sympify(g["coeff"]).atoms(Jaxc) != sp.sympify(d["coeff"]).atoms(Jaxc):
             continue
         if not kinds:
             g["coeff"] += d["coeff"]

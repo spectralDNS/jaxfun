@@ -347,16 +347,19 @@ def _direct_sum_batch_case(N: int = 8, transient: bool = False) -> tuple:
     Tb = FunctionSpace(N, Legendre.Legendre, {"left": {"D": 1}, "right": {"D": right}})
     VT = TensorProduct(F, Tb, name="VT")
     x, y = VT.system.base_scalars()
+    O = VT.get_orthogonal()
     fields = jnp.stack(
         [
-            jax.device_put(project(f, VT), spectral_sharding)
+            jax.device_put(VT.from_orthogonal(project(f, O)), spectral_sharding)
             for f in (sp.sin(x) * (1 - y**2), sp.cos(x) * y, sp.sin(2 * x) * y**2)
         ]
     )
     return VT, fields
 
 
-@pytest.mark.parametrize("method", ("backward", "backward_primitive", "forward"))
+@pytest.mark.parametrize(
+    "method", ("backward", "backward_primitive", "from_orthogonal")
+)
 def test_direct_sum_batch_matches_one_at_a_time_sharded(method: str) -> None:
     """A sharded batch on a direct sum must equal the per-field result.
 
@@ -365,8 +368,8 @@ def test_direct_sum_batch_matches_one_at_a_time_sharded(method: str) -> None:
     orthogonal space, so the answer must not depend on which one is used.
     """
     VT, fields = _direct_sum_batch_case()
-    if method == "forward":
-        fields = jnp.stack([VT.backward(fields[i]) for i in range(fields.shape[0])])
+    if method == "from_orthogonal":
+        fields = VT.to_orthogonal_batch(fields)
     kwargs = {"k": (1, 0)} if method == "backward_primitive" else {}
 
     batched = getattr(VT, method + "_batch")(fields, **kwargs)
@@ -383,7 +386,7 @@ def test_direct_sum_batch_transposes_the_sharding() -> None:
     uj = VT.backward_batch(fields)
     assert _split_axes(uj) == (2,)  # physical: last space axis
 
-    back = VT.forward_batch(uj)
+    back = VT.from_orthogonal_batch(VT.get_orthogonal().forward_batch(uj))
     assert _split_axes(back) == (1,)  # spectral: first space axis, never the batch
     assert jnp.linalg.norm(back - fields) < ulp(100)
 

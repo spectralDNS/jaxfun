@@ -24,6 +24,7 @@ from jaxfun.utils.common import (
     matmat,
     n,
 )
+from jaxfun.utils.sympy_factoring import separate_time
 
 if TYPE_CHECKING:
     from jaxfun.galerkin.cartesianproductspace import CartesianProductSpace
@@ -167,15 +168,46 @@ class BoundaryConditions(dict):
         # value differentiates to exactly zero, so a steady problem gets a rate
         # that is identically zero rather than one that merely rounds to it.
         self.has_time(t)  # rejects a time-dependent Robin alpha
+        return self.with_values([sp.diff(sp.sympify(v), t) for v in self.orderedvals()])
+
+    def separate_time(self, t: sp.Symbol) -> dict[sp.Expr, BoundaryConditions] | None:
+        """Split the boundary values into time functions times time-free values.
+
+        Args:
+            t: The time symbol.
+
+        Returns:
+            A dict `{f: bcs}` such that the values of `self` are the sum of
+            `f(t)` times the values of `bcs`, with the time-free part filed
+            under `1`; or None if some value is not a finite sum of products of
+            a function of time and a function of space, as `exp(-(x - t)**2)`.
+
+        Raises:
+            NotImplementedError: If a Robin/weighted alpha depends on time.
+        """
+        self.has_time(t)  # rejects a time-dependent Robin alpha
+        parts = [separate_time(sp.sympify(v), t) for v in self.orderedvals()]
+        if any(p is None for p in parts):
+            return None
+        split = cast(list[dict[sp.Expr, sp.Expr]], parts)
+        factors = dict.fromkeys(f for p in split for f in p)
+        return {f: self.with_values([p.get(f, 0) for p in split]) for f in factors}
+
+    def with_values(self, values: Iterable[Any]) -> BoundaryConditions:
+        """Return a copy with the boundary values replaced, in `orderedvals` order.
+
+        Robin/weighted alphas are kept; only the values they apply to change.
+        """
         # Copied rather than rebuilt through `__init__`, which would apply the
         # Neumann domain normalization a second time.
         out = copy.deepcopy(self)
-        for side in out.values():
-            for key, v in side.items():
-                if isinstance(v, tuple | list):
-                    side[key] = (v[0], sp.diff(sp.sympify(v[1]), t))
-                else:
-                    side[key] = sp.diff(sp.sympify(v), t)
+        new = iter(values)
+        for lr in ("left", "right"):
+            side = out[lr]
+            for key in sorted(side.keys()):
+                v = side[key]
+                robin = isinstance(v, tuple | list)
+                side[key] = (v[0], next(new)) if robin else next(new)
         return out
 
     def value_dtype(self) -> jnp.dtype:
@@ -336,6 +368,7 @@ class Composite(OrthogonalSpace):
     """
 
     is_orthogonal: bool = False
+
     # The test space the 'tau' test functions are recombined from, chosen for
     # the sparsest matrices of the family.
     _tau_base: TestSpaceKind = TestSpaceKind.PETROV_GALERKIN
@@ -376,6 +409,11 @@ class Composite(OrthogonalSpace):
     def _default_stencil(self) -> dict:
         """Return the stencil of the basis when none is given."""
         return get_stencil_matrix(self.bcs, self.orthogonal)
+
+    @property
+    def is_homogeneous(self) -> bool:
+        """Return True if all boundary values of the space are zero."""
+        return self.bcs.is_homogeneous()
 
     @functools.cached_property
     def P(self) -> DiaMatrix:
@@ -557,14 +595,14 @@ class Composite(OrthogonalSpace):
 
     def get_homogeneous(self) -> Composite:
         """Return the space with homogeneous boundary values, scaled as this one."""
-        if self.bcs.is_homogeneous():
+        if self.is_homogeneous:
             return self
         return Composite(
             N=self.orthogonal.dim,
             orthogonal=self.orthogonal.__class__,
             bcs=self.bcs.get_homogeneous(),
             domain=self.domain,
-            name=self.name + "0",
+            name=self.name + "_0",
             fun_str=self.fun_str,
             system=self.system,
             stencil=self.stencil,
@@ -788,6 +826,18 @@ def get_stencil_from_S(S: sp.Matrix) -> dict:
     return d
 
 
+def _refuse_forward(name: str) -> NoReturn:
+    """Raise for a forward transform onto a space that lifts boundary data."""
+    raise TypeError(
+        f"{name} has inhomogeneous boundary conditions, so its coefficients "
+        "describe a function only together with its boundary lifting, and a "
+        "forward transform onto it is not defined. Transform with "
+        "V.get_orthogonal().forward(u) instead; V.from_orthogonal(c, t) then "
+        "gives the coefficients of V for a function that satisfies the boundary "
+        "conditions at time t."
+    )
+
+
 class DirectSum:
     """Direct sum V = Composite ⊕ BCGeneric lifting boundary data.
 
@@ -806,6 +856,7 @@ class DirectSum:
 
     is_transient = False
     is_orthogonal = False
+    is_homogeneous = False
     # A direct sum lifts boundary data, so both summands are built over a
     # polynomial basis -- never a half spectrum, which is periodic and has no
     # boundary to impose anything on. Mirrored from `OrthogonalSpace` because a
@@ -915,8 +966,9 @@ class DirectSum:
         """Return backward transform for k-th derivative."""
         return self._ds_backward_primitive(c, self.bnd_vals(t), k, N)
 
-    def forward(self, uj: Array, t: float | Array | None = None) -> Array:
-        return self._ds_forward(uj, self.bnd_vals(t))
+    def forward(self, uj: Array) -> NoReturn:
+        """Raise: a forward transform knows nothing of boundary conditions."""
+        _refuse_forward(self.name)
 
     def scalar_product(self, uj: Array) -> Array:
         """Return scalar product <u, φ_i> for direct-sum basis."""
@@ -970,10 +1022,6 @@ class DirectSum:
         return self.orthogonal.backward_primitive(
             self._ds_to_orthogonal(c, bvals), k, N
         )
-
-    @jit_method
-    def _ds_forward(self, uj: Array, bvals: Array) -> Array:
-        return self._ds_from_orthogonal(self[0].orthogonal.forward(uj), bvals)
 
 
 class _TestSpace:
@@ -1078,7 +1126,7 @@ class PGComposite(_TestSpace, Composite):
             {"left": bc, "right": bc},
             domain=domain,
             name=name if name is not None else f"PG{order}",
-            fun_str=fun_str if fun_str is not None else f"phi_{order}",
+            fun_str=fun_str if fun_str is not None else "psi",
             system=system,
             scaling=scaling,
             **kw,

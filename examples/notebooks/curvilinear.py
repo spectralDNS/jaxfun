@@ -1,7 +1,7 @@
 import marimo
 
 __generated_with = "0.23.15"
-app = marimo.App(width="medium")
+app = marimo.App()
 
 
 @app.cell(hide_code=True)

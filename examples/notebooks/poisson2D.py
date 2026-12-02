@@ -1,7 +1,7 @@
 import marimo
 
-__generated_with = "0.19.11"
-app = marimo.App(width="medium")
+__generated_with = "0.23.15"
+app = marimo.App()
 
 
 @app.cell(hide_code=True)
@@ -131,8 +131,8 @@ def _():
         T = TensorProduct(V, V, name="T")
         u = TrialFunction(T, name="u")
         v = TestFunction(T, name="v")
-        A = inner(Div(Grad(u)) * v)
-        F = inner(2 * v)
+        A = inner(v, Div(Grad(u)), sparse=True)
+        F = inner(2, v)
         h = A.solve(F, method="lu")
         xj = T.mesh(kind="uniform", N=(50, 50), broadcast=False)
         plt.contourf(xj[0], xj[1], T.evaluate_mesh(h, kind="uniform", N=(50, 50)))
@@ -153,26 +153,7 @@ def _(mo):
     h(x, y) = \sum_{i=0}^{N-1}\sum_{j=0}^{N-1} \hat{h}_{ij} \phi_i(x) \phi_j(y),
     $$
 
-    and can be evaluated for any point in the domain $[0, 1]^2$. We can display `h` both in unevaluated and evaluated state:
-    """)
-    return
-
-
-@app.cell
-def _(h):
-    from IPython.display import display
-
-    display(h)
-    display(h.doit(linear=True))
-    return
-
-
-@app.cell(hide_code=True)
-def _(mo):
-    mo.md(r"""
-    Note the repeated indices on the last expression, which imply summation.
-
-    Evaluate `h` at a single point $h(x=0.5, y=0.5)$ in space:
+    and can be evaluated for any point in the domain $[0, 1]^2$. Evaluate `h` at a single point $h(x=0.5, y=0.5)$ in space:
     """)
     return
 
@@ -217,17 +198,7 @@ def _(h, hj, jnp):
 def _(mo):
     mo.md(r"""
     Note that each functionspace T contains $N$ unknowns, but $N+2$ quadrature points since there are two restrictions on the boundary conditions.
-
-    Alternatively, use a flattened mesh of shape $((N+2)^2, 2)$:
     """)
-    return
-
-
-@app.cell
-def _(h):
-    xf = h.functionspace.flatmesh()
-    hf = h(xf)
-    print(hf.shape, xf.shape)
     return
 
 

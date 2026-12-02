@@ -28,7 +28,6 @@ from jaxfun.galerkin import (
     TrialFunction,
 )
 from jaxfun.galerkin.forms import get_basisfunctions
-from jaxfun.galerkin.inner import project
 from jaxfun.la import BaseMatrix, BlockArray, BlockMatrix, GlobalMatrix, TPMatrix
 from jaxfun.la.blockwavenumber import block_lu_factor
 from jaxfun.sharding import replicate
@@ -44,6 +43,7 @@ from jaxfun.utils.sympy_factoring import (
 from ._utils import (
     apply_blocks,
     boundary_values,
+    coefficients_of,
     component_offset,
     mesh_axes,
     validate_solver_options,
@@ -428,7 +428,7 @@ class CoupledIMEXRungeKutta(IMEXStages, TimeStepper[tuple[Array, ...]]):
             ):
                 out.extend(jnp.zeros(nd) for nd in dofs)
             elif isinstance(value, sp.Basic):
-                projected = project(value, V)
+                projected = coefficients_of(cast(sp.Expr, value), V, None)
                 out.extend(projected if isinstance(projected, tuple) else (projected,))
             else:
                 arrays = value if isinstance(value, tuple | list) else (value,)

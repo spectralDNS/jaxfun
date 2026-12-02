@@ -151,8 +151,8 @@ def FunctionSpace(
         kwb = {}
         if "name" in kw:
             kwb["name"] = kw["name"] + "_b"
-        if "fun_str" in kw:
-            kwb["fun_str"] = kw["fun_str"] + "_b"
+        # The lifting keeps its own fun_str, B, since fun_str names the basis
+        # of the unknown
 
         B = BCGeneric(
             space,

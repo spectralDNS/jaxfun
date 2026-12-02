@@ -52,6 +52,26 @@ def test_latex_of_powers():
         assert sp.latex(f**2) == rf"\left({sp.latex(f)}\right)^{{2}}"
 
 
+def test_latex_of_subscripted_fun_str():
+    # PG test spaces are named phi_2, so the index must not make a double subscript
+    V = FunctionSpace(6, Chebyshev.Chebyshev, bcs={"left": {"D": 0}, "right": {"D": 0}})
+    W = V.get_testspace("PG")
+    assert sp.latex(TestFunction(W).doit()) == r"{\psi}_i(x)"
+
+
+def test_lifting_basis_function_has_own_name_and_index():
+    bcs = {"left": {"D": 1}, "right": {"D": 0}}
+    V = FunctionSpace(4, Legendre.Legendre, bcs=bcs, fun_str="psi")
+    u = TrialFunction(V).doit()
+    assert str(u) == "B_j'(x) + psi_j(x)"
+    assert sp.latex(u) == r"{B}_{j'}(x) + {\psi}_j(x)"
+    assert str(TestFunction(V).doit()) == "psi_i(x)"
+    T = TensorProduct(V, V)
+    assert str(TrialFunction(T).doit()) == (
+        "B_k'(x)*B_l'(y) + B_k'(x)*psi_l(y) + B_l'(y)*psi_k(x) + psi_k(x)*psi_l(y)"
+    )
+
+
 def test_scalar_vector_function_rebuild():
     import copy
     import pickle

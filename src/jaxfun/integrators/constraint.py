@@ -19,7 +19,7 @@ from sympy.core.function import AppliedUndef
 from jaxfun.coordinates import get_system
 from jaxfun.galerkin import TestFunction, TrialFunction
 from jaxfun.galerkin.forms import get_basisfunctions
-from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing, project
+from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing
 from jaxfun.la import BaseMatrix
 from jaxfun.sharding import replicate
 from jaxfun.typing import Array, ScalarPadding, ScalarSpaceType
@@ -42,6 +42,7 @@ from ._utils import (
     assemble_field_couplings,
     boundary_values,
     coefficient_shape,
+    coefficients_of,
     node_for,
     physical_shape,
     solve_with_options,
@@ -268,8 +269,7 @@ class ConstraintSolver(nnx.Module):
             # Same reasoning as an evolved field: the stored coefficients are
             # the homogeneous part, so the lifting taken out has to be the one
             # at the time the run starts from.
-            moving = self._boundary is not None
-            return project(init, self.trialspace, t if moving else None)
+            return cast(Array, coefficients_of(init, self.trialspace, t))
         return jnp.asarray(init).reshape(self.trialspace.num_dofs)
 
     def setup(self) -> None:

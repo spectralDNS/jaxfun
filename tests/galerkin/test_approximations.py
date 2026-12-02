@@ -10,6 +10,7 @@ from jaxfun.galerkin import FunctionSpace, JAXFunction, TensorProduct
 from jaxfun.galerkin.Chebyshev import Chebyshev
 from jaxfun.galerkin.ChebyshevU import ChebyshevU
 from jaxfun.galerkin.Fourier import Fourier
+from jaxfun.galerkin.inner import project
 from jaxfun.galerkin.Jacobi import Jacobi
 from jaxfun.galerkin.Legendre import Legendre
 from jaxfun.galerkin.Ultraspherical import Ultraspherical
@@ -145,9 +146,7 @@ def test_backward_primitive_directsum(jspace: type[Jacobi], domain: Domain):
         "right": {"D": f.subs(x, domain.upper)},
     }
     D = FunctionSpace(N, jspace, bcs=bcs, domain=domain)
-    uf = JAXFunction(f, D)
-    uh = uf.array
-    assert isinstance(uh, Array)  # a scalar space, so one coefficient array
+    uh = D.from_orthogonal(project(f, D.orthogonal))
     du = JAXFunction(sp.diff(f, x), D.orthogonal)  # Cannot use D due to bcs
     df = D.backward_primitive(uh, 1)
     error = jnp.linalg.norm(df - du.backward())
@@ -195,8 +194,8 @@ def test_backward_primitive_directsum_2d(jspace: type[Jacobi], domain: Domain):
     Dx = FunctionSpace(N, jspace, bcs=bcsx, domain=domain)
     Dy = FunctionSpace(N, jspace, bcs=bcsy, domain=domain)
     T = TensorProduct(Dx, Dy)
-    uf = JAXFunction(f, T)
+    uh = T.from_orthogonal(project(f, T.get_orthogonal()))
     du = JAXFunction(sp.diff(f, x, y), T.get_orthogonal())
-    df = T.backward_primitive(uf.get_array(), (1, 1))
+    df = T.backward_primitive(uh, (1, 1))
     error = jnp.linalg.norm(df - du.backward())
     assert error < jnp.sqrt(ulp(1000)), error

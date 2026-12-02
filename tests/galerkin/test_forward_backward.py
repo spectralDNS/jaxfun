@@ -179,7 +179,9 @@ def test_backward_primitive_batch_direct_sum() -> None:
     Tb = FunctionSpace(8, Legendre.Legendre, bcs={"left": {"D": 1}, "right": {"D": 0}})
     VT = TensorProduct(F, Tb)
     x, y = VT.system.base_scalars()
-    fields = [project(sp.sin(x) * (1 - y**2), VT), project(sp.cos(x) * y, VT)]
+    O = VT.get_orthogonal()
+    exprs = (sp.sin(x) * (1 - y**2), sp.cos(x) * y)
+    fields = [VT.from_orthogonal(project(e, O)) for e in exprs]
     batched = VT.backward_primitive_batch(jnp.stack(fields), k=(1, 1), N=(12, None))
     for field, got in zip(fields, batched, strict=True):
         assert jnp.array_equal(
@@ -210,7 +212,9 @@ def test_backward_batch_direct_sum() -> None:
     Tb = FunctionSpace(8, Legendre.Legendre, bcs={"left": {"D": 1}, "right": {"D": 0}})
     VT = TensorProduct(F, Tb)
     x, y = VT.system.base_scalars()
-    fields = [project(sp.sin(x) * (1 - y**2), VT), project(sp.cos(x) * y, VT)]
+    O = VT.get_orthogonal()
+    exprs = (sp.sin(x) * (1 - y**2), sp.cos(x) * y)
+    fields = [VT.from_orthogonal(project(e, O)) for e in exprs]
     batched = VT.backward_batch(jnp.stack(fields), N=(12, 8))
     for field, got in zip(fields, batched, strict=True):
         assert jnp.array_equal(got, VT.backward(field, N=(12, 8)))

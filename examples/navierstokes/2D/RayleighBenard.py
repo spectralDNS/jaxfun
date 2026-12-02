@@ -323,7 +323,8 @@ class RayleighBenard(KMM2D):
             T_hat = Vh.forward(self.amplitude * noise * (1 - yy**2))
         else:
             noise = jax.random.uniform(jax.random.PRNGKey(self.seed), self.VT.shape)
-            T_hat = self.VT.forward(self.amplitude * noise * (1 - yy**2))
+            T_p = self.amplitude * noise * (1 - yy**2)
+            T_hat = self.VT.from_orthogonal(self.VT.get_orthogonal().forward(T_p))
 
         return (T_hat.at[self.nyquist].set(0.0),)
 

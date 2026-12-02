@@ -85,7 +85,7 @@ class OrthogonalExpansion(nnx.Pytree):
     @classmethod
     def from_jaxfunction(cls, u: JAXFunction) -> Self:
         """Return the JAXFunction `u` of a 1D space as an expansion in the
-        space's orthogonal basis, boundary lifting included."""
+        space's orthogonal basis."""
         if u.functionspace.dims != 1:
             raise NotImplementedError("Only 1D JAXFunctions can be converted")
         w = u.to_orthogonal()
@@ -288,7 +288,8 @@ class OrthogonalExpansion(nnx.Pytree):
 
         V must have the same orthogonal basis, of any size. Its boundary
         conditions are imposed by `V.from_orthogonal`, which assumes the
-        expansion satisfies them.
+        expansion satisfies them. Like any JAXFunction, the result lives in
+        the orthogonal space of V if V has inhomogeneous boundary conditions.
 
         Args:
             V: Target function space.

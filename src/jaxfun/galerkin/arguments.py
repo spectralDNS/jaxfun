@@ -48,7 +48,7 @@ from jaxfun.typing import (
     TestSpaceType,
 )
 
-from .composite import DirectSum
+from .composite import BCGeneric, DirectSum
 from .orthogonal import OrthogonalSpace
 from .tensorproductspace import DirectSumTPS, TensorProductSpace
 
@@ -100,6 +100,14 @@ def is_jaxfunc_primitive(expr: Basic) -> bool:
     return is_jaxfunc_leaf(expr) or is_derivative_of_jaxfunc_leaf(expr)
 
 
+def _basis_index(f: Any) -> str:
+    """Return the index letter of a basis function, primed for a lifting."""
+    index = indices[f.local_index + f.offset]
+    # A lifting function is numbered by boundary condition, so its index is
+    # unrelated to the index of the homogeneous basis
+    return index + "'" if isinstance(f.functionspace, BCGeneric) else index
+
+
 def get_BasisFunction(
     name: str,
     *,
@@ -137,8 +145,7 @@ def get_BasisFunction(
     # functions
 
     def __str__(cls) -> str:
-        index = indices[cls.local_index + cls.offset]
-        lhs = f"{cls.name}_{index}"
+        lhs = f"{cls.name}_{_basis_index(cls)}"
         rhs = f"({cls.args[0].name})"
         if cls.rank == RankTag.SCALAR:
             return lhs + rhs
@@ -154,8 +161,11 @@ def get_BasisFunction(
         return cls.__str__()
 
     def _latex(cls, printer: Any = None, exp: str | None = None) -> str:
-        index = indices[cls.local_index + cls.offset]
-        lhs = f"{latex_symbol(cls.name)}_{index}"
+        index = _basis_index(cls)
+        if len(index) > 1:
+            index = f"{{{index}}}"
+        # Braced, since the name may have a subscript of its own, like phi_2
+        lhs = f"{{{latex_symbol(cls.name)}}}_{index}"
         rhs = f"({latex_symbol(cls.args[0].name)})"
         if cls.rank == RankTag.SCALAR:
             s = lhs + rhs
@@ -904,6 +914,14 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     The higher dimensional cases (tensor product spaces, vector-valued spaces)
     are handled similarly with different definitions of the basis functions.
 
+    A JAXFunction created in a space with inhomogeneous boundary conditions (a
+    DirectSum) lives in the orthogonal space of V, with the boundary lifting
+    added to its coefficients. The function is the same, but ``array`` then
+    holds all the orthogonal coefficients and not only those of the
+    homogeneous part. A space with time-dependent boundary conditions is
+    refused, since the lifting depends on a time the JAXFunction does not
+    carry.
+
     Examples:
         >>> import jax.numpy as jnp
         >>> from jaxfun.galerkin import Chebyshev, inner
@@ -921,16 +939,11 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     The sum or difference of two different JAXFunctions is computed on the
     coefficients and is a new JAXFunction of the same size, as is
     ``u.scale(c)``. It lives in the space of the operands when they share one,
-    and otherwise in their common orthogonal space; a space with inhomogeneous
-    boundary conditions (a DirectSum) is always moved to its orthogonal space
-    first. Any other operation stays symbolic, including ``2 * u``, ``u + u``
-    and products of JAXFunctions.
+    and otherwise in their common orthogonal space. Any other operation stays
+    symbolic, including ``2 * u``, ``u + u`` and products of JAXFunctions.
 
         >>> w2 = w.scale(2) - w
         >>> assert jnp.all(w2.array == w.array)
-
-    A JAXFunction can't live in a space with time-dependent boundary
-    conditions, because its value would depend on a time it doesn't carry.
 
     Args:
         array: JAX array of coefficients.
@@ -943,17 +956,41 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     argument: Literal[ArgumentTag.JAXFUNC]
     functionspace: SpaceT
 
+    @overload
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: DirectSum,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> JAXFunction[OrthogonalSpace]: ...
+    @overload
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: DirectSumTPS,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> JAXFunction[TensorProductSpace]: ...
+    @overload
     def __new__(
         cls,
         array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
         V: SpaceT,
         name: str | None = None,
         *rebuild: sp.Expr,
-    ) -> Self:
+    ) -> Self: ...
+    def __new__(
+        cls,
+        array: Array | tuple[Array, ...] | sp.Expr | sp.Tuple,
+        V: Any,
+        name: str | None = None,
+        *rebuild: sp.Expr,
+    ) -> Any:
         from .inner import project
 
         if (rebuilt := _rebuilt(array, V, name, *rebuild)) is not None:
-            return cast(Self, rebuilt)
+            return rebuilt
 
         if has_time_dependent_bcs(cast(FunctionSpaceType, V)):
             raise ValueError(
@@ -962,18 +999,30 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                 "V.get_orthogonal(), with the coefficients at that time, "
                 "V.to_orthogonal(c, t)."
             )
+        # A function in a space that lifts boundary data lives on its orthogonal
+        # space, which is also where an expression is projected: a projection
+        # knows nothing of boundary conditions.
+        W = V.get_orthogonal() if has_boundary_lifting(V) else V
         if isinstance(array, sp.Expr | sp.Tuple):
             if cast(FunctionSpaceType, V).rank == RankTag.VECTOR:
                 assert isinstance(array, sp.Expr)
-                array = project(array, cast(VectorTensorProductSpace, V))
+                array = project(array, cast(VectorTensorProductSpace, W))
             else:
                 if isinstance(array, sp.Expr):
-                    array = project(array, cast(ScalarSpaceType, V))
+                    array = project(array, cast(ScalarSpaceType, W))
                 else:
                     array = project(
                         array,
-                        cast(CartesianTensorProductSpace | CartesianProductSpace, V),
+                        cast(CartesianTensorProductSpace | CartesianProductSpace, W),
                     )
+            if W is not V:
+                # Through V and back, so that the function satisfies the
+                # boundary conditions of V exactly.
+                array = coefficients_from_orthogonal(V, array)
+
+        if W is not V:
+            array = orthogonal_coefficients(V, array)
+            V = W
 
         name = name if name is not None else f"jf{next(_jaxfunction_counter)}"
         return cls._from_parts(array, V, name, _FunctionTag())
@@ -1119,7 +1168,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
 
         if hints.get("linear", True):
             trial = TrialFunction(V).doit()
-            offset = 1 if isinstance(V, OrthogonalSpace | DirectSum) else V.dims
+            offset = 1 if isinstance(V, OrthogonalSpace) else V.dims
             local_indices = slice(offset, 2 * offset)
             global_index = 0
             hat = f"\\hat{{{self.name}}}"
@@ -1194,8 +1243,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     def to_orthogonal(self, name: str | None = None) -> JAXFunction:
         """Return the same function as a JAXFunction in the orthogonal basis.
 
-        The boundary conditions of the space, inhomogeneous ones included, are
-        folded into the coefficients and no longer imposed.
+        The boundary conditions of the space are no longer imposed.
         """
         V = cast(FunctionSpaceType, self.functionspace)
         return JAXFunction(
@@ -1206,8 +1254,8 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         """Return the function as an OrthogonalExpansion, for exact arithmetic
         that changes the number of basis functions (products, ``x * u``).
 
-        The boundary conditions of the space, inhomogeneous ones included, are
-        folded into the coefficients. Only 1D spaces are supported.
+        The expansion is in the orthogonal basis of the space. Only 1D spaces
+        are supported.
         """
         from .expansion import OrthogonalExpansion
 
@@ -1220,9 +1268,8 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
     ) -> JAXFunction | None:
         """Return ``a*self + b*other`` as a JAXFunction.
 
-        The result lives in the space of the operands when they share one
-        without inhomogeneous boundary conditions, and otherwise in their common
-        orthogonal space.
+        The result lives in the space of the operands when they share one, and
+        otherwise in their common orthogonal space.
 
         Returns:
             The combination, or None when the operands have no common
@@ -1230,7 +1277,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         """
         U = cast(FunctionSpaceType, self.functionspace)
         V = cast(FunctionSpaceType, other.functionspace)
-        if U is V and not has_boundary_lifting(U):
+        if U is V:
             return JAXFunction(_axpby(a, self.array, b, other.array), U)
         W = U.get_orthogonal()
         if orthogonal_signature(W) != orthogonal_signature(V.get_orthogonal()):
@@ -1246,16 +1293,9 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         )
 
     def scale(self, c: complex | Array) -> JAXFunction:
-        """Return ``c*self`` as a JAXFunction.
-
-        A space with inhomogeneous boundary conditions is replaced by its
-        orthogonal space, since scaling also scales the boundary values.
-        """
+        """Return ``c*self`` as a JAXFunction."""
         V = cast(FunctionSpaceType, self.functionspace)
-        if not has_boundary_lifting(V):
-            return JAXFunction(jax.tree.map(lambda x: c * x, self.array), V)
-        array = orthogonal_coefficients(V, self.array)
-        return JAXFunction(jax.tree.map(lambda x: c * x, array), V.get_orthogonal())
+        return JAXFunction(jax.tree.map(lambda x: c * x, self.array), V)
 
     # Only `+` and `-` between two different JAXFunctions are computed on the
     # coefficients. SymPy's own algorithms combine an expression with numbers
@@ -1310,14 +1350,16 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                 self.functionspace.flatmesh().
         """
         V = cast(FunctionSpaceType, self.functionspace)
-        if isinstance(V, OrthogonalSpace | DirectSum):
+        if isinstance(V, OrthogonalSpace):
             return V.evaluate(x, cast(Array, self.array))
 
         x = jnp.asarray(x)
         if isinstance(V, TensorProductSpace):
             z = V.evaluate(x, cast(Array, self.array))
         else:
-            z = V.evaluate(x, cast(tuple[Array, ...], self.array))
+            # A JAXFunction never lives in a DirectSum
+            W = cast(CartesianTensorProductSpace | CartesianProductSpace, V)
+            z = W.evaluate(x, cast(tuple[Array, ...], self.array))
 
         if V.rank == RankTag.SCALAR:
             return jnp.expand_dims(z, -1)
@@ -1395,6 +1437,30 @@ def orthogonal_coefficients(
     if isinstance(V, DirectSum | DirectSumTPS):
         return V.to_orthogonal(cast(Array, c), t)
     return V.to_orthogonal(cast(Array, c))
+
+
+def coefficients_from_orthogonal(
+    V: FunctionSpaceType, a: Array | tuple[Array, ...], t: float | Array | None = None
+) -> Array | tuple[Array, ...]:
+    """Return the coefficients of V for the function with coefficients a in V's
+    orthogonal basis, with boundary values evaluated at time t.
+
+    The inverse of `orthogonal_coefficients` for a function that satisfies the
+    boundary conditions of V; any other function is first brought into V.
+
+    Raises:
+        ValueError: If V has time-dependent boundary conditions and t is None.
+    """
+    if t is None:
+        _check_time_independent(V)
+    if isinstance(V, CartesianBaseSpace):
+        return tuple(
+            cast(Array, coefficients_from_orthogonal(space, a[i], t))
+            for i, space in enumerate(V.flatten())
+        )
+    if isinstance(V, DirectSum | DirectSumTPS):
+        return V.from_orthogonal(cast(Array, a), t)
+    return V.from_orthogonal(cast(Array, a))
 
 
 def orthogonal_signature(V: FunctionSpaceType) -> tuple[Any, ...]:

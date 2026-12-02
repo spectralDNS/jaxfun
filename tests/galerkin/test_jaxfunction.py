@@ -83,8 +83,10 @@ def test_jaxfunction_directsum(jspace: type[Jacobi.Jacobi], domain: Domain | Non
     u = TrialFunction(D)
     v = TestFunction(D)
     A, b = inner(u * v, kind="system")
-    uf = JAXFunction(jnp.ones(D.num_dofs), D)
-    b0 = A @ uf - b
+    # The JAXFunction lives in the orthogonal space, A acts on coefficients of D
+    uh = jnp.ones(D.num_dofs)
+    uf = JAXFunction(uh, D)
+    b0 = A @ uh - b
     b1 = inner(v * uf, kind="linear")
     assert jnp.linalg.norm(b0 - b1) < ulp(100)
 
@@ -122,9 +124,10 @@ def test_jaxfunction_directsum_nonlin(
     D = FunctionSpace(N, jspace, bcs=bcs, domain=domain, name="D")
     u = TrialFunction(D)
     v = TestFunction(D)
-    uf = JAXFunction(jnp.ones(D.num_dofs), D)
+    uh = jnp.ones(D.num_dofs)
+    uf = JAXFunction(uh, D)
     A, b = inner(u * v * uf, kind="system")
-    b0 = A @ uf - b
+    b0 = A @ uh - b
     b1 = inner(v * uf**2, kind="linear")
     assert jnp.linalg.norm(b0 - b1) < ulp(1000)
 
@@ -194,12 +197,13 @@ def test_jaxfunction_directsum_2d(jspace: type[Jacobi.Jacobi], domain: Domain | 
     u = TrialFunction(T)
     v = TestFunction(T)
     A, b = inner(u * v, kind="system")
-    w = JAXFunction(jnp.ones(T.num_dofs), T, name="uf")
-    b0 = A @ w - b
+    wh = jnp.ones(T.num_dofs)
+    w = JAXFunction(wh, T, name="uf")
+    b0 = A @ wh - b
     b1 = inner(v * w, kind="linear")
     assert jnp.linalg.norm(b0 - b1) < jnp.sqrt(ulp(1))
     C, c = inner(Div(Grad(u)) * v, kind="system")
-    b0 = C @ w - c
+    b0 = C @ wh - c
     b1 = inner(v * Div(Grad(w)), kind="linear")
     assert jnp.linalg.norm(b0 - b1) < jnp.sqrt(ulp(1))
 
@@ -475,12 +479,25 @@ def test_jaxfunction_nonlinear_stays_symbolic():
 
 
 def test_jaxfunction_to_orthogonal():
-    D = FunctionSpace(6, Legendre.Legendre, bcs={"left": {"D": 1}, "right": {"D": 2}})
+    D = FunctionSpace(6, Legendre.Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}})
     u = JAXFunction(jnp.ones(D.dim), D)
     w = u.to_orthogonal()
     assert isinstance(w.functionspace, Legendre.Legendre)
     assert w.functionspace.N == 6
     assert jnp.allclose(w.backward(), u.backward(), atol=ulp(100))
+
+
+def test_jaxfunction_directsum_lives_in_orthogonal_space():
+    D = FunctionSpace(6, Legendre.Legendre, bcs={"left": {"D": 1}, "right": {"D": 2}})
+    c = jnp.ones(D.dim)
+    u = JAXFunction(c, D)
+    assert isinstance(u.functionspace, Legendre.Legendre)
+    assert u.functionspace.N == 6
+    assert jnp.allclose(u.get_array(), D.to_orthogonal(c), atol=ulp(10))
+    # The boundary conditions hold exactly, also for a projected expression
+    x = D.system.x
+    for w in (u, JAXFunction(sp.sin(x), D)):
+        assert jnp.allclose(w(jnp.array([-1.0, 1.0])), jnp.array([1, 2]), atol=ulp(10))
 
 
 def test_jaxfunction_rejects_time_dependent_bcs():
@@ -494,7 +511,7 @@ def test_jaxfunction_rejects_time_dependent_bcs():
 
 
 def test_jaxfunction_sizes():
-    D = FunctionSpace(6, Legendre.Legendre, bcs={"left": {"D": 1}, "right": {"D": 2}})
+    D = FunctionSpace(6, Legendre.Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}})
     u = JAXFunction(jnp.ones(D.dim), D)
     assert (u.dim, u.num_dofs, u.dims) == (4, 4, 1)
     T = TensorProduct(Legendre.Legendre(3), Legendre.Legendre(4))

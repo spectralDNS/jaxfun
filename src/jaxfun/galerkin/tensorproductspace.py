@@ -34,6 +34,8 @@ from .composite import (
     BoundaryConditions,
     Composite,
     DirectSum,
+    _lambdify_bnd_vals,
+    _refuse_forward,
     values_dtype,
 )
 from .orthogonal import OrthogonalSpace
@@ -1233,18 +1235,10 @@ class DirectSumTPS(TensorProductSpace):
             self.split(basespaces)
         )
 
-        # The lifting is a plan, not a value: every boundary block records what
-        # it projects and onto what, so it can be rebuilt at a new time without
-        # redoing any symbolic work. `bndvals` is that plan evaluated once, and
-        # is what everything downstream still reads.
-        keys = tuple(self.tpspaces)
-        time = system.base_time()
+        # `lifting` gives the boundary blocks at any time; `bndvals` is it
+        # evaluated once, and is what everything downstream still reads.
         self.lifting = BoundaryLifting(
-            _lifting_plans(basespaces, keys, system, validate=_validate_bcs),
-            time,
-            lambda: _lifting_plans(
-                _differentiated(basespaces, time), keys, system, validate=False
-            ),
+            basespaces, tuple(self.tpspaces), system, validate=_validate_bcs
         )
         self.bndvals: dict[tuple[OrthogonalSpace, ...], Array] = self.lifting(
             0.0 if self.lifting.is_transient else None
@@ -1347,30 +1341,13 @@ class DirectSumTPS(TensorProductSpace):
         ts = self._batch_times(t, c.shape[0], "backward_batch")
         return self.orthogonal.backward_batch(self.to_orthogonal_batch(c, ts), N=N)
 
-    def forward_batch(
-        self, u: Array, t: Array | Sequence[float] | None = None
-    ) -> Array:
-        """Forward transform of several arrays at once.
+    def forward_batch(self, u: Array) -> NoReturn:
+        """Raise: a forward transform knows nothing of boundary conditions."""
+        _refuse_forward(self.name)
 
-        Args:
-            u: Input arrays stacked along one leading batch axis.
-            t: One time per field, as for `backward_batch`.
-
-        Returns:
-            The transformed arrays, batch axis first.
-        """
-        ts = self._batch_times(t, u.shape[0], "forward_batch")
-        return self.from_orthogonal_batch(self.orthogonal.forward_batch(u), ts)
-
-    def forward(
-        self,
-        u: Array,
-        t: float | Array | None = None,
-        *,
-        lifting: dict | None = None,
-    ) -> Array:
-        d = self.orthogonal.forward(u)
-        return self.from_orthogonal(d, t, lifting=lifting)
+    def forward(self, u: Array) -> NoReturn:
+        """Raise: a forward transform knows nothing of boundary conditions."""
+        _refuse_forward(self.name)
 
     def scalar_product(self, u: Array) -> NoReturn:
         raise RuntimeError(
@@ -1476,9 +1453,9 @@ class DirectSumTPS(TensorProductSpace):
         so every device already holds the slice it needs.
 
         Transient: one block per field. Under sharding they are built in a
-        Python loop rather than a `vmap`, because a lifting is assembled by
-        `project`, which takes the `shard_map` path of its own target space --
-        in 3D that target is itself a `TensorProduct` -- and `vmap` over
+        Python loop rather than a `vmap`, because the lifting's blocks are
+        transformed on their own spaces, which take the `shard_map` path -- in
+        3D a block's target is itself a `TensorProduct` -- and `vmap` over
         `shard_map` is a corner nothing else here relies on. The loop traces
         fine (`ts.shape[0]` is static and the plans are traceable in `t`), and
         it costs one projection per field on a lower-dimensional mesh, while
@@ -1510,12 +1487,14 @@ class DirectSumTPS(TensorProductSpace):
         z = self.get_homogeneous().to_orthogonal_batch(c)
         return z + self._lifting_batch(z.shape[1:], t)
 
-    def from_orthogonal_batch(self, c: Array, t: Array | None = None) -> Array:
+    def from_orthogonal_batch(
+        self, c: Array, t: Array | Sequence[float] | None = None
+    ) -> Array:
         """Map several coefficient arrays at once back from the orthogonal basis.
 
         Args:
             c: Coefficient arrays in the orthogonal basis, batch axis first.
-            t: One time per field, as for `forward_batch`.
+            t: One time per field, as for `backward_batch`.
 
         Returns:
             The coefficients in this space's basis, batch axis first.
@@ -1525,8 +1504,9 @@ class DirectSumTPS(TensorProductSpace):
         for the lifting: the target is known statically here, and the broadcast
         against the batched sharding needs no resharding to begin with.
         """
+        ts = self._batch_times(t, c.shape[0], "from_orthogonal_batch")
         return self.get_homogeneous().from_orthogonal_batch(
-            c - self._lifting_batch(c.shape[1:], t)
+            c - self._lifting_batch(c.shape[1:], ts)
         )
 
     def _lifting_orthogonal(
@@ -1606,54 +1586,113 @@ class _LiftPlan:
     stack: Callable[[list[Array]], Array]
 
     def evaluate(self, time: sp.Symbol, t: float | Array | None) -> Array:
-        from jaxfun.galerkin.inner import project
-
         pieces = []
         for expr, target in self.items:
             if target is None:
                 pieces.append(lambdify((time,), expr)(0.0 if t is None else t))
             else:
-                pieces.append(project(expr, target, t))
+                pieces.append(_transform_onto(expr, target, time, t))
         return self.stack(pieces)
+
+
+def _transform_onto(
+    expr: sp.Expr, target: ScalarSpaceType, time: sp.Symbol, t: float | Array | None
+) -> Array:
+    """Return the coefficients in `target` of `expr`, interpolated at time `t`.
+
+    A target that lifts boundary data of its own -- the corner values under a
+    side block -- is transformed on its orthogonal space, and its own lifting at
+    `t` is then taken out.
+    """
+    args = (time, *target.system.base_scalars())
+    mesh = target.mesh()
+    points = (mesh,) if target.dims == 1 else cast(tuple[Array, ...], mesh)
+    uj = lambdify(args, expr)(0.0 if t is None else t, *cast(tuple[Array, ...], points))
+    uj = jnp.broadcast_to(uj, target.num_quad_points)
+    if target.dims > 1:
+        uj = place(uj, cast(TensorProductSpace, target)._physical_sharding)
+    if isinstance(target, DirectSum | DirectSumTPS):
+        return target.from_orthogonal(target.orthogonal.forward(uj), t)
+    return target.forward(uj)
 
 
 class BoundaryLifting:
     """The coefficients of a boundary lifting, as a function of time.
 
-    Holds one plan per non-homogeneous tensor subspace. Calling it returns the
-    same dict of coefficient arrays that `DirectSumTPS.bndvals` holds, evaluated
-    at the given time; `rate` returns the time derivative of that dict. Both are
+    Calling it returns the same dict of coefficient arrays that
+    `DirectSumTPS.bndvals` holds, keyed by tensor subspace and evaluated at the
+    given time; `rate` returns the time derivative of that dict. Both are
     traceable in `t`.
+
+    Args:
+        basespaces: The 1D spaces of the tensor product, some of them DirectSums.
+        keys: The tensor-subspace keys, in the order `DirectSumTPS.split` gives.
+        system: The coordinate system of the tensor product.
+        validate: Whether to check the boundary values for symbols the space
+            cannot evaluate.
     """
 
-    # The meshes and target spaces are fixed at construction, so evaluating runs
-    # only `lambdify`d expressions and forward transforms -- no symbolic work.
+    # The lifting is linear in the boundary values, jointly over all of them.
+    # So when every value is a sum of products f_m(t) h_m(x), the lifting is
+    # sum_m f_m(t) L_m, with L_m the steady lifting of the data h_m: projected
+    # once, here, and only scaled afterwards. A single L_m need not agree with
+    # its neighbours at the corners; only the sum has to, and the sum is the
+    # lifting of the data as written.
     #
-    # `rate` differentiates the boundary *values* symbolically and pushes them
-    # through an otherwise identical set of plans. That is exact, because the
-    # lifting is linear in those values, and it avoids AD through the transforms
-    # -- which would also return a silent zero for whatever `lambdify` maps to a
-    # non-differentiable primitive.
+    # Data with no such form, such as exp(-(x - t)**2), keeps one plan per block
+    # and re-projects it at every `t`. Its `rate` differentiates the boundary
+    # values symbolically and pushes them through an otherwise identical set of
+    # plans. That is exact by the same linearity, and it avoids AD through the
+    # transforms, which would return a silent zero for whatever `lambdify` maps
+    # to a non-differentiable primitive.
 
     def __init__(
         self,
-        plans: tuple[_LiftPlan, ...],
-        time: sp.Symbol,
-        rate_plans: Callable[[], tuple[_LiftPlan, ...]],
+        basespaces: list[OrthogonalSpace | DirectSum],
+        keys: Sequence[tuple[OrthogonalSpace, ...]],
+        system: CoordSys,
+        validate: bool = True,
     ) -> None:
-        self.plans = plans
-        self.time = time
-        self._rate_plans = rate_plans
+        # Only boundary values a caller wrote are checked. The sub-products that
+        # `_lifting_plans` builds carry values derived from already-checked ones,
+        # and they are filed under a coordinate system of their own -- so
+        # re-checking them would compare the outer system's symbols against the
+        # inner system's and reject what the caller got right.
+        if validate:
+            _validate_bc_symbols(basespaces, system)
+        self.time = time = system.base_time()
+        bcs = [s.basespaces[1].bcs for s in basespaces if isinstance(s, DirectSum)]
+        splits = [b.separate_time(time) for b in bcs]
+
+        self.plans: tuple[_LiftPlan, ...] | None = None
+        self.factors: tuple[sp.Expr, ...] = ()
+        self.blocks: tuple[dict[tuple[OrthogonalSpace, ...], Array], ...] = ()
         self._rate_cache: tuple[_LiftPlan, ...] | None = None
+
+        if any(split is None for split in splits):
+            self.plans = _lifting_plans(basespaces, keys, system)
+            self._rate_plans = lambda: _lifting_plans(
+                _with_bcs(basespaces, [b.diff_time(time) for b in bcs]), keys, system
+            )
+            return
+
+        parts = cast(list[dict[sp.Expr, BoundaryConditions]], splits)
+        self.factors = tuple(dict.fromkeys(f for part in parts for f in part))
+        zeros = [b.with_values([0] * b.num_bcs()) for b in bcs]
+        for f in self.factors:
+            spaces = (
+                basespaces  # steady data, as written
+                if self.factors == (sp.S.One,)
+                else _with_bcs(basespaces, [p.get(f, z) for p, z in zip(parts, zeros)])
+            )
+            plans = _lifting_plans(spaces, keys, system)
+            self.blocks += ({plan.key: plan.evaluate(time, None) for plan in plans},)
 
     @property
     def is_transient(self) -> bool:
         """Return True if any boundary value varies in time."""
-        return any(
-            sp.sympify(expr).has(self.time)
-            for plan in self.plans
-            for expr, _ in plan.items
-        )
+        # Data that fails to separate necessarily depends on time.
+        return self.plans is not None or any(f.has(self.time) for f in self.factors)
 
     def __call__(self, t: float | Array | None = None) -> dict:
         """Return the lifting coefficients at time `t`, keyed by tensor subspace.
@@ -1663,30 +1702,42 @@ class BoundaryLifting:
         """
         if t is None and self.is_transient:
             raise ValueError("Boundary values depend on time; the lifting needs a `t`.")
-        return {plan.key: plan.evaluate(self.time, t) for plan in self.plans}
+        if self.plans is not None:
+            return {plan.key: plan.evaluate(self.time, t) for plan in self.plans}
+        return self._combine(self.factors, t)
 
     def rate(self, t: float | Array | None = None) -> dict:
         """Return d/dt of the lifting coefficients at time `t`."""
+        if self.plans is None:
+            return self._combine(tuple(f.diff(self.time) for f in self.factors), t)
         if self._rate_cache is None:
             self._rate_cache = self._rate_plans()
         return {plan.key: plan.evaluate(self.time, t) for plan in self._rate_cache}
 
+    def _combine(self, factors: tuple[sp.Expr, ...], t: float | Array | None) -> dict:
+        """Return the sum of `factors[m](t) * blocks[m]`, block by block."""
+        weights = _lambdify_bnd_vals(factors, self.time)(0.0 if t is None else t)
+        out: dict[tuple[OrthogonalSpace, ...], Array] = {}
+        for w, blocks in zip(weights, self.blocks, strict=True):
+            for key, block in blocks.items():
+                out[key] = w * block if key not in out else out[key] + w * block
+        return out
 
-def _differentiated(
-    basespaces: list[OrthogonalSpace | DirectSum], time: sp.Symbol
+
+def _with_bcs(
+    basespaces: list[OrthogonalSpace | DirectSum],
+    bcs: Sequence[BoundaryConditions],
 ) -> list[OrthogonalSpace | DirectSum]:
-    """Return a copy of `basespaces` with every boundary value differentiated in t.
+    """Return a copy of `basespaces` with the DirectSums' boundary conditions replaced.
 
-    The corner-consistency values and the nested lifting targets are all derived
-    from these by substitution and differentiation *in space*, which commutes
-    with d/dt -- so differentiating here and rebuilding the plans gives the rate
-    of every block, however deeply the data is nested.
+    `bcs` holds one set per DirectSum, in order. Only the values may differ from
+    the originals: the bases are not rebuilt.
     """
     spaces = copy.deepcopy(basespaces)
-    for space in spaces:
-        if isinstance(space, DirectSum):
-            space.basespaces[1].bcs = space.basespaces[1].bcs.diff_time(time)
-            space.bcs = space.basespaces[1].bcs
+    sums = [space for space in spaces if isinstance(space, DirectSum)]
+    for space, new in zip(sums, bcs, strict=True):
+        space.basespaces[1].bcs = new
+        space.bcs = new
     return spaces
 
 
@@ -1694,23 +1745,14 @@ def _lifting_plans(
     basespaces: list[OrthogonalSpace | DirectSum],
     keys: Sequence[tuple[OrthogonalSpace, ...]],
     system: CoordSys,
-    validate: bool = True,
 ) -> tuple[_LiftPlan, ...]:
     """Build one lifting plan per non-homogeneous combination of `basespaces`.
 
     `keys` are the tensor-subspace keys the plans must be filed under, in the
     order `split` produces them. They are passed in rather than derived so that
-    a plan built from differentiated boundary values -- which necessarily lives
-    on copied spaces -- still keys into the original `tpspaces`.
+    a plan built from other boundary values -- which necessarily lives on
+    copied spaces -- still keys into the original `tpspaces`.
     """
-    # Only boundary values a caller wrote are checked. The sub-products built
-    # below carry values this function derived from already-checked ones, and
-    # they are filed under a coordinate system of their own -- so re-checking
-    # them would compare the outer system's symbols against the inner system's
-    # and reject what the caller got right.
-    if validate:
-        _validate_bc_symbols(basespaces, system)
-
     bcindices = [
         i for i, space in enumerate(basespaces) if isinstance(space, DirectSum)
     ]

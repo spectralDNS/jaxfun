@@ -2,7 +2,11 @@ import sympy as sp
 
 from jaxfun.coordinates import CartCoordSys
 from jaxfun.operators import Constant, Div, Grad
-from jaxfun.utils import split_linear_nonlinear_terms, split_time_derivative_terms
+from jaxfun.utils import (
+    separate_time,
+    split_linear_nonlinear_terms,
+    split_time_derivative_terms,
+)
 
 
 def test_kdv():
@@ -114,3 +118,24 @@ def test_split_linear_nonlinear_sin_is_nonlinear() -> None:
 
     assert sp.simplify(lin - u.diff(x)) == 0
     assert sp.simplify(nonlin - sp.sin(u)) == 0
+
+
+def test_separate_time_splits_into_products_that_add_back_up() -> None:
+    x, t = sp.symbols("x t")
+    steady = sp.exp(-(x**2)) * (1 + x) ** 3
+    expr = steady + (1 + x) * (1 + t) / 2 + sp.sin(2 * x - 3 * t)
+
+    parts = separate_time(expr, t)
+    assert parts is not None
+    assert set(parts) == {1, t, sp.cos(3 * t), sp.sin(3 * t)}
+    assert all(not h.has(t) for h in parts.values())
+    assert sp.simplify(sum(f * h for f, h in parts.items()) - expr) == 0
+    # A term free of time is kept as written, not expanded.
+    assert steady in sp.Add.make_args(parts[sp.S.One])
+
+
+def test_separate_time_refuses_mixed_dependence() -> None:
+    x, t = sp.symbols("x t")
+    assert separate_time(sp.exp(-((x - t) ** 2)), t) is None
+    assert separate_time(x + sp.sqrt(x + t), t) is None
+    assert separate_time(sp.Integer(0), t) == {1: 0}

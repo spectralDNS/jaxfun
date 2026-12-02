@@ -16,6 +16,8 @@ from .sympy_factoring import (
     drop_time_argument as drop_time_argument,
     get_time_independent as get_time_independent,
     normalize_explicit as normalize_explicit,
+    separate_time as separate_time,
+    separate_time_in_angles as separate_time_in_angles,
     split_linear_couplings as split_linear_couplings,
     split_linear_nonlinear_terms as split_linear_nonlinear_terms,
     split_time_derivative_terms as split_time_derivative_terms,

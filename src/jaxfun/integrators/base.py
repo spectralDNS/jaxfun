@@ -14,7 +14,7 @@ from sympy.core.function import AppliedUndef
 from jaxfun.coordinates import get_system
 from jaxfun.galerkin import TestFunction, TrialFunction
 from jaxfun.galerkin.forms import get_basisfunctions
-from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing, project
+from jaxfun.galerkin.inner import BoundaryForcing, SourceForcing
 from jaxfun.la import BaseMatrix, IdentityMatrix, ZeroMatrix
 from jaxfun.sharding import pin_state, replicate, replicate_scalar
 from jaxfun.typing import Array, IntegratorState, ScalarPadding, ScalarSpaceType
@@ -39,6 +39,7 @@ from ._utils import (
     assemble_field_couplings,
     boundary_values,
     coefficient_shape,
+    coefficients_of,
     node_for,
     physical_shape,
     solve_with_options,
@@ -702,16 +703,13 @@ class BaseIntegrator(TimeStepper[Array]):
         self, initial: sp.Expr | Array | None = None, t: float | None = None
     ) -> Array:
         """Return coefficient-space data for an initial condition."""
-        # The state holds the *homogeneous* coefficients, so projecting takes
-        # the boundary lifting back out -- and the one to take out is the
-        # lifting at the time the run starts from, not at zero. For steady data
-        # every time gives the same answer and nothing changes.
+        # The state holds the *homogeneous* coefficients, so the boundary
+        # lifting is taken back out -- and the one to take out is the lifting at
+        # the time the run starts from, not at zero.
         init = self.initial_condition if initial is None else initial
         if isinstance(init, sp.Expr):
             start = self.start_time if t is None else t
-            return project(
-                init, self.trialspace, start if self._transient_boundary else None
-            )
+            return cast(Array, coefficients_of(init, self.trialspace, start))
         return jnp.asarray(init).reshape(self.trialspace.num_dofs)
 
     def _coerce_state(self, state0: IntegratorState, t: float | None = None) -> Array:

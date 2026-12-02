@@ -448,3 +448,67 @@ def is_linear_in_dependent(
     if isinstance(node, sp.Function):  # Preserve check for later impl.
         return False
     return False
+
+
+def separate_time_in_angles(expr: sp.Expr, time: sp.Symbol) -> sp.Expr:
+    """Split each `sin`, `cos`, `sinh` and `cosh` whose argument mixes time in.
+
+    `f(a(t) + b)` becomes the angle-addition sum of products of `a(t)` and `b`
+    alone, e.g. `sin(kx - wt) = sin(kx) cos(wt) - cos(kx) sin(wt)`. Nothing else
+    is rewritten: an argument of time alone, or of time plus a number, is
+    already a function of time, and neither half is expanded further.
+    """
+    # Not `sp.expand_trig` on the whole term: that also rewrites every spatial
+    # factor it reaches, and multiple angles with them. `cos(n*acos(x))` turns
+    # into its power-basis Chebyshev polynomial, so a source made of K such
+    # modes separates into monomials x^j whose time factors each sum every
+    # frequency of every mode of degree >= j -- O(K^2) scalar terms for the
+    # trace to carry, and a cancellation whose coefficients grow like 2.4^n.
+    # Expanding a function of two dummies applies only the addition formula.
+    a, b = sp.Dummy("a"), sp.Dummy("b")
+
+    def split(fn: sp.Function) -> sp.Expr:
+        terms = sp.Add.make_args(sp.expand(fn.args[0]))
+        moving = sp.Add(*(term for term in terms if term.has(time)))
+        rest = sp.Add(*(term for term in terms if not term.has(time)))
+        if rest.is_number:
+            return fn
+        return sp.expand_trig(fn.func(a + b)).xreplace({a: moving, b: rest})
+
+    return cast(
+        sp.Expr,
+        expr.replace(
+            lambda e: (
+                isinstance(e, sp.sin | sp.cos | sp.sinh | sp.cosh) and e.has(time)
+            ),
+            split,
+        ),
+    )
+
+
+def separate_time(expr: sp.Expr, time: sp.Symbol) -> dict[sp.Expr, sp.Expr] | None:
+    """Write `expr` as a sum of products `f(time) * h`, with every `h` free of time.
+
+    Args:
+        expr: The expression to split.
+        time: The time symbol.
+
+    Returns:
+        A dict `{f: h}` whose `f * h` add up to `expr`, with the part free of
+        time filed under `1`; or None if `expr` has no such finite form, as for
+        `exp(-(x - time)**2)` or `sqrt(x + time)`. A travelling wave
+        `sin(k*x - w*time)` does have one, and is split.
+    """
+    # Terms free of time are kept as written: expanding them would only change
+    # how the same function is evaluated.
+    parts: dict[sp.Expr, sp.Expr] = {}
+    for term in sp.Add.make_args(sp.sympify(expr)):
+        if not term.has(time):
+            parts[sp.S.One] = parts.get(sp.S.One, sp.S.Zero) + term
+            continue
+        for piece in sp.Add.make_args(sp.expand(separate_time_in_angles(term, time))):
+            h, f = piece.as_independent(time, as_Add=False)
+            if f.free_symbols - {time}:
+                return None
+            parts[f] = parts.get(f, sp.S.Zero) + h
+    return parts

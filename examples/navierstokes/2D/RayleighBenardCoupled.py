@@ -161,7 +161,8 @@ def initial_temperature(VT, M: int, Lx: float, mode: int, seed: int = SEED):
         T_hat = Vh.forward(AMPLITUDE * noise * (1 - yy**2))
     else:
         noise = jax.random.uniform(jax.random.PRNGKey(seed), VT.shape)
-        T_hat = VT.forward(AMPLITUDE * noise * (1 - yy**2))
+        T_p = AMPLITUDE * noise * (1 - yy**2)
+        T_hat = VT.from_orthogonal(VT.get_orthogonal().forward(T_p))
     return T_hat.at[M // 2].set(0.0)  # the Nyquist mode, as RayleighBenard.py
 
 

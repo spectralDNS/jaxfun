@@ -236,7 +236,8 @@ def test_direct_sum_with_inhomogeneous_boundary() -> None:
         D = FunctionSpace(12, Legendre.Legendre, bcs=bc, name="Bd" + tag)
         V = TensorProduct(Fx, D, name="Vb" + tag)
         x, y = V.system.base_scalars()
-        out += [V, project(sp.sin(2 * sp.pi * x / LX) * (1 - y) / 2, V)]
+        ue = sp.sin(2 * sp.pi * x / LX) * (1 - y) / 2
+        out += [V, V.from_orthogonal(project(ue, V.get_orthogonal()))]
     VF, cf, VR, cr = out[0], out[1], out[2], out[3]
 
     assert VR.is_hermitian_half and not VF.is_hermitian_half

@@ -297,21 +297,22 @@ def _(
     ue = sp.sin(sp.pi * x) + (1 + x) / 2
     f = ue.diff(x, 2) - 4 * ue
     A, rhs = inner(v * (Div(Grad(u)) - 4 * u - f), kind="system", sparse=True)
-    w = JAXFunction(A.solve(rhs), V, name="w")
-    print("Number of unknowns:", w.array.shape)
+    uh = A.solve(rhs)
+    print("Number of unknowns:", uh.shape)
+    w = JAXFunction(uh, V, name="w")
     return N, V, f, ue, w
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    The solution `w` is a `JAXFunction` in the space $V$. Since the boundary conditions are inhomogeneous, `FunctionSpace` returns $V$ as a direct sum
+    The unknowns `uh` are coefficients of a function in the space $V$. Since the boundary conditions are inhomogeneous, `FunctionSpace` returns $V$ as a direct sum
 
     \begin{equation}
     V = V_0 \oplus V_b, \tag{3}
     \end{equation}
 
-    where $V_0$ is the space of Chebyshev polynomials with homogeneous boundary conditions, $u(\pm 1) = 0$, and $V_b$ is a space of lifting functions that take on the boundary values. A function in $V$ is the sum $u = u_0 + u_b$ of $u_0 \in V_0$ and $u_b \in V_b$. Only the $N-2$ coefficients of $u_0$ are unknowns, whereas the coefficients of $u_b$ are fixed by the boundary values. The direct sum shows in the name of the space, and so in the printed `w`:
+    where $V_0$ is the space of Chebyshev polynomials with homogeneous boundary conditions, $u(\pm 1) = 0$, and $V_b$ is a space of lifting functions that take on the boundary values. A function in $V$ is the sum $u = u_0 + u_b$ of $u_0 \in V_0$ and $u_b \in V_b$. Only the $N-2$ coefficients of $u_0$ are unknowns, whereas the coefficients of $u_b$ are fixed by the boundary values. The solution `w` is a `JAXFunction`, which is a known function, so it no longer needs the split. It lives in the orthogonal Chebyshev space, with $u_0$ and the lifting $u_b$ added together in its $N$ coefficients:
     """)
     return
 
@@ -321,6 +322,7 @@ def _(V, w):
     V0, Vb = V.basespaces
     print("V =", V.name, " dim(V_0) =", V0.dim, " dim(V_b) =", Vb.dim)
     print("Boundary values:", V.bcs)
+    print("w lives in", w.functionspace.name, "with", w.dim, "coefficients")
     w
     return
 
@@ -328,7 +330,7 @@ def _(V, w):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    The method `to_expansion` (or `OrthogonalExpansion.from_jaxfunction(w)`) returns the solution as an `OrthogonalExpansion` in the orthogonal Chebyshev basis, with $u_0$ and the lifting $u_b$ added together. It has all $N$ Chebyshev coefficients, and it satisfies the boundary conditions:
+    The method `to_expansion` (or `OrthogonalExpansion.from_jaxfunction(w)`) returns the solution as an `OrthogonalExpansion` in the same orthogonal Chebyshev basis. It has all $N$ Chebyshev coefficients, and it satisfies the boundary conditions:
     """)
     return
 
@@ -363,7 +365,7 @@ def _(mo):
     mo.md(r"""
     ## Exact products and aliasing
 
-    Nonlinear terms are where the two classes differ the most. The product `w**2` of the `JAXFunction` is a symbolic expression, still of the function in $V = V_0 \oplus V_b$:
+    Nonlinear terms are where the two classes differ the most. The product `w**2` of the `JAXFunction` is a symbolic expression:
     """)
     return
 
@@ -414,7 +416,7 @@ def _(Chebyshev, N, TestFunction, inner, jnp, q, w):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    `to_jaxfunction` refuses an expansion that does not fit in the target space, unless `truncate=True` is given. It also assumes that the expansion satisfies the boundary conditions of the target space. Here the solution itself goes back into $V$:
+    `to_jaxfunction` refuses an expansion that does not fit in the target space, unless `truncate=True` is given. It also assumes that the expansion satisfies the boundary conditions of the target space. Here the solution itself goes back into $V$, and so into the orthogonal space of $V$ again:
     """)
     return
 
@@ -459,7 +461,8 @@ def _(mo):
     ## Summary
 
     * Solve PDEs and ODEs with test, trial and `JAXFunction`s in `inner`. Products of `JAXFunction`s are integrated by quadrature, so use enough quadrature points for nonlinear terms.
-    * Use `w.to_expansion()` to get a 1D solution as an `OrthogonalExpansion` in its orthogonal basis, with the boundary lifting included.
+    * A `JAXFunction` created in a space with inhomogeneous boundary conditions lives in the orthogonal space, with the boundary lifting included.
+    * Use `w.to_expansion()` to get a 1D solution as an `OrthogonalExpansion` in its orthogonal basis.
     * Use the expansion for exact arithmetic: sums, products, powers, multiplication by polynomials in $x$, derivatives and evaluation. The number of basis functions grows as needed.
     * Use `to_jaxfunction(V)` to give an expansion back to a solver as a known function.
     """)

@@ -1,6 +1,8 @@
 import jax
 import jax.numpy as jnp
+import pytest
 import sympy as sp
+from sympy.core.function import AppliedUndef
 from sympy.vector import VectorAdd
 
 from jaxfun import Domain
@@ -92,6 +94,22 @@ def test_scalar_vector_function_rebuild():
     assert w.args[:-1] == (1, y)
     assert w.func(x, y, w.args[-1]) is u
     assert str(v.subs(y, 0)).endswith("(x, 0)")
+
+
+def test_substituted_placeholder_doit():
+    s, q = sp.symbols("s q", real=True)
+    C = get_CoordSys("C", sp.Lambda((s, q), (s, q)))
+    x, y = C._cartesian_xyz
+    X, Y = C.base_scalars()
+    assert ScalarFunction("u", C).subs(x, 1).doit().args == (1, Y)
+    v = VectorFunction("v", C).subs(y, 2 * x).doit()
+    assert [f.args for f in v.atoms(AppliedUndef)] == [(X, 2 * X)] * 2
+
+    r, t = sp.symbols("r theta", real=True, positive=True)
+    P = get_CoordSys("P", sp.Lambda((r, t), (r * sp.cos(t), r * sp.sin(t))))
+    assert ScalarFunction("u", P).doit().args == tuple(P.base_scalars())
+    with pytest.raises(NotImplementedError, match="curvilinear"):
+        ScalarFunction("u", P).subs(P._cartesian_xyz[0], 1).doit()
 
 
 def test_expansion_function_copy_and_pickle():

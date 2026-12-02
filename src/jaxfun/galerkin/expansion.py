@@ -10,6 +10,7 @@ product, and so does the product with the coordinate x.
 
 from __future__ import annotations
 
+import math
 import numbers
 from collections.abc import Sequence
 from typing import Any, Self, cast
@@ -20,10 +21,10 @@ from flax import nnx
 from jax import Array
 
 from jaxfun.coordinates import BaseScalar
-from jaxfun.utils import ulp
+from jaxfun.utils import lambdify, ulp
 
 from .arguments import JAXFunction, _as_number, _is_number
-from .Fourier import RFourier
+from .Fourier import Fourier, RFourier
 from .Jacobi import Jacobi
 from .orthogonal import OrthogonalSpace
 
@@ -35,13 +36,15 @@ class OrthogonalExpansion(nnx.Pytree):
 
     * ``u + w``, ``u - w``, ``-u`` and the same with a number, which is added
       as a constant function. Operands of different lengths are padded.
-    * ``c * u`` and ``u / c`` for a number c.
+    * ``c * u`` and ``u / c`` for a number c. For RFourier, whose expansions
+      are real fields, c and added numbers must be real.
     * ``u * w`` of lengths M and N, of length ``M + N - 1`` (``M + N`` for
       Fourier), and ``u**n`` for an integer n >= 0.
     * ``p * u`` for a polynomial p in the coordinate x of the basis, for
       example ``x * u`` or ``(x**2 - 1) * u``, of length ``N + deg(p)``.
       Not for Fourier, where x is not a basis function.
-    * ``u.deriv(k)``, of length ``N - k`` (``N`` for Fourier).
+    * ``u.deriv(k)``, of length ``N - k`` (``N`` for Fourier, and ``N + 1``
+      for RFourier and odd k).
     * ``u.integ(m)``, of length ``N + m``. Not for Fourier.
     * Evaluation ``u(x)`` and conversion to and from a JAXFunction.
 
@@ -107,7 +110,8 @@ class OrthogonalExpansion(nnx.Pytree):
         class, such as ``Chebyshev.Chebyshev``, the size is chosen to resolve
         `expr`: degree + 1 for a polynomial in x and a polynomial basis, and
         otherwise the trimmed projection on the first N = 16, 32, ... whose
-        last quarter of coefficients is below `tol` relative to the largest.
+        last quarter of coefficients is below `tol` relative to the largest,
+        and which agrees with `expr` at points off the quadrature mesh.
 
         Args:
             expr: Expression in the coordinate x.
@@ -151,8 +155,13 @@ class OrthogonalExpansion(nnx.Pytree):
             S = space(n, **kwargs)
             u = cls(project(expr, S), S)
             m = u.dim
-            u = u.trim(S.projection_roundoff() if tol is None else tol)
-            if u.dim <= m - m // 4:
+            eps = S.projection_roundoff() if tol is None else tol
+            u = u.trim(eps)
+            # A small tail is not enough: a function aliased onto the mesh,
+            # such as cos(16 x) sampled at 16 Fourier points, has one too. Off
+            # the mesh such a candidate is wrong by O(1), and sqrt(eps) sits
+            # halfway between that and roundoff on a log scale.
+            if u.dim <= m - m // 4 and _off_mesh_error(u, expr) <= math.sqrt(eps):
                 return u
             n *= 2
         raise ValueError(
@@ -226,13 +235,22 @@ class OrthogonalExpansion(nnx.Pytree):
 
         For a polynomial basis the derivative has ``max(N - k, 1)``
         coefficients, one less per derivative, and for Fourier it has the
-        length of the expansion.
+        length of the expansion. For RFourier an odd derivative has one more
+        wavenumber: the derivative of the Nyquist mode ``cos(K x)`` is a sine,
+        which only an interior mode holds.
         """
         s = float(self.space.domain_factor) ** k
-        u = OrthogonalExpansion(
-            s * self.space.derivative_coeffs(self.coef, k), self.space
-        )
-        return u.resize(max(self.N - k, 1)) if isinstance(self.space, Jacobi) else u
+        if isinstance(self.space, Jacobi):
+            u = OrthogonalExpansion(
+                s * self.space.derivative_coeffs(self.coef, k), self.space
+            )
+            return u.resize(max(self.N - k, 1))
+        # Not derivative_coeffs, which zeroes the Nyquist mode for odd k as
+        # interpolation does. The series differentiates it exactly.
+        grow = isinstance(self.space, RFourier) and k % 2 == 1
+        u = self.resize(self.N + 1) if grow else self
+        m = cast(Fourier, u.space).wavenumbers()
+        return OrthogonalExpansion(s * (1j * m) ** k * u.coef, u.space)
 
     def integ(
         self,
@@ -366,9 +384,27 @@ class OrthogonalExpansion(nnx.Pytree):
                 jnp.array([float(self.space.domain.lower)]),
                 jnp.ones(1, dtype=self.coef.dtype),
             )[0]
-            coef = jnp.zeros_like(self.coef).at[0].set(_as_number(other) / psi0)
-            return OrthogonalExpansion(coef, self.space)
+            value = self._number(other) / psi0
+            # In the promoted dtype, so that 0.5 or 1j survives integer or real
+            # coefficients
+            coef = jnp.zeros_like(self.coef, dtype=jnp.result_type(self.coef, value))
+            return OrthogonalExpansion(coef.at[0].set(value), self.space)
         return None
+
+    def _number(self, c: Any) -> Any:
+        """Return the number `c` as a Python or JAX number.
+
+        Raises:
+            TypeError: If `c` is complex and the basis is RFourier, whose
+                expansions are real fields.
+        """
+        value = _as_number(c)
+        if isinstance(self.space, RFourier) and jnp.iscomplexobj(value):
+            raise TypeError(
+                f"{self.space.name} expansions are real fields, which the complex "
+                f"number {c} would make complex; use a Fourier basis instead"
+            )
+        return value
 
     def _combine(self, other: OrthogonalExpansion, b: complex) -> OrthogonalExpansion:
         N = max(self.N, other.N)
@@ -397,8 +433,9 @@ class OrthogonalExpansion(nnx.Pytree):
 
     def __mul__(self, other: Any) -> OrthogonalExpansion:
         if _is_number(other):
-            return OrthogonalExpansion(_as_number(other) * self.coef, self.space)
-        if isinstance(other, sp.Expr):
+            return OrthogonalExpansion(self._number(other) * self.coef, self.space)
+        # A JAXFunction is a SymPy expression too, but _coerce converts it
+        if isinstance(other, sp.Expr) and not isinstance(other, JAXFunction):
             coeffs = self._x_polynomial(other)
             return NotImplemented if coeffs is None else self.mul_poly(coeffs)
         w = self._coerce(other)
@@ -414,7 +451,7 @@ class OrthogonalExpansion(nnx.Pytree):
     def __truediv__(self, other: Any) -> OrthogonalExpansion:
         if not _is_number(other):
             return NotImplemented
-        return OrthogonalExpansion(self.coef / _as_number(other), self.space)
+        return OrthogonalExpansion(self.coef / self._number(other), self.space)
 
     def __pow__(self, n: int) -> OrthogonalExpansion:
         if not isinstance(n, numbers.Integral) or n < 0:
@@ -438,6 +475,24 @@ class OrthogonalExpansion(nnx.Pytree):
 
     # nnx.Pytree prints its own tree view in __str__
     __str__ = __repr__
+
+
+# Points of the golden-ratio sequence, which is equidistributed and never lands
+# on a quadrature point of a space.
+_OFF_MESH = tuple((k * (math.sqrt(5) - 1) / 2) % 1 for k in range(1, 33))
+
+
+def _off_mesh_error(u: OrthogonalExpansion, expr: sp.Expr) -> float:
+    """Return the largest difference between `u` and `expr` at points off the
+    quadrature mesh, relative to the larger of the two there."""
+    domain = u.space.domain
+    a, b = float(domain.lower), float(domain.upper)
+    X = a + (b - a) * jnp.asarray(_OFF_MESH)
+    fX = jnp.broadcast_to(lambdify(u.space.system.base_scalars(), expr)(X), X.shape)
+    uX = u(X)
+    scale = float(jnp.maximum(jnp.abs(fX).max(), jnp.abs(uX).max()))
+    error = float(jnp.abs(uX - fX).max())
+    return error / scale if scale > 0 else error
 
 
 def _family(space: OrthogonalSpace) -> tuple[Any, ...]:

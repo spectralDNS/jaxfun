@@ -295,6 +295,9 @@ class Jacobi(OrthogonalSpace):
             return self.derivative_coeffs(self.derivative_coeffs(c, k - 1), 1)
 
         N: int = c.shape[0] - 1
+        if N == 0:
+            # The derivative of a constant
+            return jnp.zeros_like(c)
 
         bm = sp.lambdify(n, self.b(n + 1, n), modules="jax")(jnp.arange(N))
         bp = sp.lambdify(n, self.b(n + 1, n + 2), modules="jax")(jnp.arange(N))
@@ -307,8 +310,6 @@ class Jacobi(OrthogonalSpace):
             bb = sp.lambdify(n, self.b(n + 1, n + 1), modules="jax")(jnp.arange(N))
 
         x0: Array = jnp.zeros((), dtype=c.dtype)
-        if N == 0:
-            return x0
         x1: Array = c[-1] / bm[-1]
         if N == 1:
             return jnp.array([x1, x0])

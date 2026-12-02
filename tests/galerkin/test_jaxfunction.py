@@ -543,11 +543,34 @@ def test_jaxfunction_rebuilds():
     assert copy.copy(u) == u
     assert sp.simplify(u) == u
     assert u.xreplace({}) is u
-    # Applied at other arguments, like any SymPy function
-    v = u.subs(x, y / 2)
-    assert isinstance(v, JAXFunction) and v.args[0] == y / 2
-    assert abs(float(v.subs(y, 1.0)) - float(u(0.5))) < ulp(10)
-    assert isinstance(sp.integrate(u, x), sp.Integral)
+    # Only numbers replace the coordinates
+    with pytest.raises(NotImplementedError, match="only have its coordinates"):
+        u.subs(x, y / 2)
+    with pytest.raises(NotImplementedError, match="only have its coordinates"):
+        u.subs(x, -x)
+
+
+def test_jaxfunction_with_fixed_coordinates():
+    L = Legendre.Legendre(4)
+    T = TensorProduct(L, L)
+    xs, ys = T.system.base_scalars()
+    u = JAXFunction(xs * ys, T)
+    # The step SymPy takes on the way to a point
+    w = cast(JAXFunction, u.subs(xs, 0.5))
+    assert w.args[:-1] == (0.5, ys)
+    assert abs(float(w.subs(ys, -0.5)) + 0.25) < ulp(100)
+    assert isinstance(w + JAXFunction(xs, T).subs(xs, 0.5), sp.Add)
+    points = jnp.array([[0.5, 0.25]])
+    for refused in (
+        lambda: w(points),
+        lambda: w.scale(2),
+        w.doit,
+        w.backward,
+        w.evaluate_mesh,
+        w.to_orthogonal,
+    ):
+        with pytest.raises(NotImplementedError, match="some coordinates fixed"):
+            refused()
 
 
 def test_scalar_functions_are_not_iterable():

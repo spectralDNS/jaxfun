@@ -17,7 +17,7 @@ class Fourier(OrthogonalSpace):
     """Complex exponential Fourier basis on a periodic 1D interval.
 
     Basis functions:
-        E_k(x) = exp(i k x),  k = -N/2+1, ..., N/2   (N even)
+        E_k(x) = exp(i k x),  k = -N/2, ..., N/2-1   (N even)
 
     Coefficient ordering follows numpy / JAX fftfreq. The physical domain
     defaults to [0, 2π] unless provided.
@@ -459,7 +459,8 @@ class RFourier(Fourier):
         """Inverse real FFT (possibly padded) to physical space.
 
         Args:
-            c: Coefficient array of non-negative wavenumbers.
+            c: Coefficients of the wavenumbers 0, 1, ..., len(c) - 1. A vector
+                shorter than the space stops below its Nyquist mode.
             N: Number of physical points. If it exceeds the transform length of
                 `c`, the high wavenumbers are zero-padded.
 
@@ -473,9 +474,10 @@ class RFourier(Fourier):
         # The padding rows are not wavenumbers -- `irfft` would read them as
         # ones -- so they come off before the transform, not after it.
         c = c[: self.n_real]
-        if n > self.num_quad_points:
+        if n > self.num_quad_points and len(c) == self.n_real:
             # On the finer mesh the Nyquist mode becomes an interior mode, which
             # `irfft` counts twice (with its conjugate); c cos(N x / 2) needs half.
+            # A shorter `c` has no Nyquist mode, and its last entry is interior.
             c = c.at[-1].multiply(0.5)
         return jnp.fft.irfft(c, n=n, norm="forward")
 

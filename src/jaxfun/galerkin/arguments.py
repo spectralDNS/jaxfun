@@ -674,6 +674,25 @@ class _PlaceholderFunction(BaseFunction):
         tag = cast(_FunctionTag, self.args[-1])
         return type(self)._from_parts(self.name, self.system, tag, arguments)
 
+    def _computational_arguments(self) -> tuple[sp.Expr, ...]:
+        """Return the computational coordinates the placeholder is applied at.
+
+        Raises:
+            NotImplementedError: If the placeholder is applied away from its own
+                coordinates in a curvilinear system, which would need the
+                inverse of the coordinate map.
+        """
+        system = self.system
+        arguments = self.args[:-1]
+        if arguments == tuple(system._cartesian_xyz):
+            return tuple(system.base_scalars())
+        if not system.is_cartesian:
+            raise NotImplementedError(
+                f"{self.name}{arguments} cannot be written in the computational "
+                f"coordinates of the curvilinear system {system._name}"
+            )
+        return tuple(a.xreplace(system._map_xyz_to_base_scalar) for a in arguments)
+
     def _eval_simplify(self, **kwargs: Any) -> Self:
         return self
 
@@ -705,7 +724,7 @@ class ScalarFunction(_PlaceholderFunction):
 
     def doit(self, **hints: Any) -> AppliedUndef:
         """Return function in computational domain"""
-        return Function(self.name.upper())(*self.system.base_scalars())  # ty:ignore[call-non-callable]
+        return Function(self.name.upper())(*self._computational_arguments())  # ty:ignore[call-non-callable]
 
     @property
     def arg_str(self) -> str:
@@ -731,10 +750,9 @@ class VectorFunction(_PlaceholderFunction):
     def doit(self, **hints: Any) -> VectorAdd:
         """Return function in computational domain"""
         vn = self.system._variable_names
+        arguments = self._computational_arguments()
         return VectorAdd.fromiter(
-            Function(f"{self.name.upper()}_{latex_symbol(vn[i])}")(
-                *self.system.base_scalars()
-            )  # ty:ignore[call-non-callable]
+            Function(f"{self.name.upper()}_{latex_symbol(vn[i])}")(*arguments)  # ty:ignore[call-non-callable]
             * bi
             for i, bi in enumerate(self.system.base_vectors())
         )
@@ -1056,13 +1074,27 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
 
     def _applied(self, arguments: tuple[sp.Expr, ...]) -> sp.Expr:
         """Return the function applied at `arguments`: its value when they are
-        numbers, as for ``u.subs(x, 0.5)``, and otherwise the function of the
-        new arguments, as for ``u.subs(x, 2*y)``."""
+        all numbers, as for ``u.subs(x, 0.5)``.
+
+        Numbers for only some of the coordinates, as for ``u.subs(x, 0.5)`` in
+        2D, give the function with those coordinates fixed. It is the step
+        SymPy takes on the way to a point, and only takes further substitution.
+
+        Raises:
+            NotImplementedError: If an argument is neither a number nor the
+                function's own coordinate, as for ``u.subs(x, -x)``.
+        """
         arguments = tuple(sp.sympify(a) for a in arguments)
-        if arguments == self.args[:-1]:
+        own = self.args[:-1]
+        if arguments == own:
             return self
-        if len(arguments) != len(self.args) - 1:
-            raise ValueError(f"{self.name} takes {len(self.args) - 1} arguments")
+        if len(arguments) != len(own):
+            raise ValueError(f"{self.name} takes {len(own)} arguments")
+        if not all(a.is_number or a == o for a, o in zip(arguments, own)):
+            raise NotImplementedError(
+                f"{self.name} can only have its coordinates replaced by numbers, "
+                f"not by {arguments}"
+            )
         if all(a.is_number for a in arguments):
             return self._value_at(arguments)
         return JAXFunction._from_parts(
@@ -1072,6 +1104,21 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
             cast(_FunctionTag, self.args[-1]),
             arguments,
         )
+
+    def _at_own_coordinates(self) -> bool:
+        """Return False if some coordinates are fixed, as by ``u.subs(x, 0.5)``
+        in 2D."""
+        return self.args[:-1] == tuple(self.functionspace.system._cartesian_xyz)
+
+    def _require_own_coordinates(self, operation: str) -> None:
+        """Raise if some coordinates are fixed, which `operation` would
+        silently ignore."""
+        if not self._at_own_coordinates():
+            raise NotImplementedError(
+                f"{operation} is not supported for {self}, which is {self.name} "
+                "with some coordinates fixed; substitute numbers for all of them "
+                "to evaluate it"
+            )
 
     def __reduce_ex__(self, protocol: Any) -> tuple[Any, ...]:
         # The tag's link to its JAXFunction does not survive pickling, so pass
@@ -1160,9 +1207,11 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         return self.array
 
     def backward(self, N: Padding = None) -> Array:
+        self._require_own_coordinates("backward")
         return self.functionspace.backward(self.array, N=N)  # ty: ignore[invalid-argument-type]
 
     def doit(self, **hints: Any) -> Expr | AppliedUndef:
+        self._require_own_coordinates("Use in a weak form (doit)")
         hints["linear"] = hints.get("linear", False)
         V = cast(FunctionSpaceType, self.functionspace)
 
@@ -1245,6 +1294,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
 
         The boundary conditions of the space are no longer imposed.
         """
+        self._require_own_coordinates("to_orthogonal")
         V = cast(FunctionSpaceType, self.functionspace)
         return JAXFunction(
             orthogonal_coefficients(V, self.array), V.get_orthogonal(), name=name
@@ -1272,9 +1322,12 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         otherwise in their common orthogonal space.
 
         Returns:
-            The combination, or None when the operands have no common
-            orthogonal space of the same size.
+            The combination, or None when an operand has some coordinates
+            fixed, or the operands have no common orthogonal space of the same
+            size.
         """
+        if not (self._at_own_coordinates() and other._at_own_coordinates()):
+            return None
         U = cast(FunctionSpaceType, self.functionspace)
         V = cast(FunctionSpaceType, other.functionspace)
         if U is V:
@@ -1294,6 +1347,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
 
     def scale(self, c: complex | Array) -> JAXFunction:
         """Return ``c*self`` as a JAXFunction."""
+        self._require_own_coordinates("scale")
         V = cast(FunctionSpaceType, self.functionspace)
         return JAXFunction(jax.tree.map(lambda x: c * x, self.array), V)
 
@@ -1349,6 +1403,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
             x: Coordinates (N, d). Created, e.g., by calling
                 self.functionspace.flatmesh().
         """
+        self._require_own_coordinates("Evaluation at points")
         V = cast(FunctionSpaceType, self.functionspace)
         if isinstance(V, OrthogonalSpace):
             return V.evaluate(x, cast(Array, self.array))
@@ -1374,6 +1429,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
             kind: Mesh type (quadrature, uniform).
             N: Optional padding for the number of points in each dimension.
         """
+        self._require_own_coordinates("evaluate_mesh")
         return self.functionspace.evaluate_mesh(self.array, kind=kind, N=N)  # ty:ignore[invalid-argument-type]
 
 
@@ -1474,7 +1530,10 @@ def orthogonal_signature(V: FunctionSpaceType) -> tuple[Any, ...]:
     if isinstance(V, TensorProductSpace):
         return (V.system, tuple(orthogonal_signature(s) for s in V.basespaces))
     parameters = getattr(V, "parameters", {})
-    return (type(V), tuple(parameters.items()), V.domain, V.system, V.N)
+    # An RFourier stores n_real wavenumbers among its N coefficients, the rest
+    # padding, so equal N does not mean equal layout
+    n_real = getattr(V, "n_real", None)
+    return (type(V), tuple(parameters.items()), V.domain, V.system, V.N, n_real)
 
 
 def _is_number(c: Any) -> bool:

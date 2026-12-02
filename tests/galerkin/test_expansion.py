@@ -94,6 +94,15 @@ def test_add_sub_scale(pspace):
     assert jnp.allclose((a**0)(X), 1.0, atol=ulp(100))
 
 
+def test_add_a_constant_of_a_wider_dtype():
+    L = Legendre.Legendre(2)
+    u = OrthogonalExpansion(jnp.array([1, 2]), L)
+    X = points(L)
+    for c in (0.5, 0.5j, sp.I / 2):
+        assert jnp.allclose((u + c)(X), u(X) + complex(c), atol=ulp(100))
+        assert jnp.allclose((c - u)(X), complex(c) - u(X), atol=ulp(100))
+
+
 def test_deriv(domain: Domain | None):
     # u = x**2 in the Chebyshev basis
     T = Chebyshev.Chebyshev(3, domain=domain)
@@ -112,6 +121,35 @@ def test_deriv_drops_zero_coefficients(pspace):
     assert jnp.array_equal(u.deriv(2).coef, full[:3]) and not full[3:].any()
     F = Fourier.Fourier(6)
     assert random_expansion(F, 9).deriv().N == 6
+
+
+def test_deriv_of_the_nyquist_mode():
+    """The series derivative keeps the Nyquist mode that interpolation drops."""
+    X = jnp.linspace(0.1, 6.0, 7)
+    u = OrthogonalExpansion(jnp.array([0, 0, 1, 0j]), Fourier.Fourier(4))
+    assert jnp.allclose(u(X), jnp.exp(-2j * X), atol=ulp(10))
+    for k in (1, 2, 3):
+        d = u.deriv(k)
+        assert d.N == 4
+        assert jnp.allclose(d(X), (-2j) ** k * jnp.exp(-2j * X), atol=ulp(100))
+    # cos(2x), whose odd derivatives need 2 as an interior wavenumber
+    w = OrthogonalExpansion(jnp.array([0, 0, 1 + 0j]), Fourier.RFourier(4))
+    assert jnp.allclose(w(X), jnp.cos(2 * X), atol=ulp(10))
+    sine, cosine = 2 * jnp.sin(2 * X), 4 * jnp.cos(2 * X)
+    for d, N, exact in (
+        (w.deriv(), 4, -sine),
+        (w.deriv(2), 3, -cosine),
+        (w.deriv(3), 4, 4 * sine),
+        (w.deriv().deriv(), 5, -cosine),
+    ):
+        assert d.N == N
+        assert jnp.allclose(d(X), exact, atol=ulp(100))
+
+
+def test_deriv_of_a_constant(pspace):
+    u = random_expansion(pspace(2, None), 3)
+    for w in (u.deriv().deriv(), u.deriv(2).deriv(), u.deriv(3)):
+        assert w.N == 1 and not w.coef.any()
 
 
 def test_integ(pspace, domain: Domain | None):
@@ -195,6 +233,10 @@ def test_jaxfunction_to_expansion():
     X = points(p.space)
     assert jnp.allclose(p(X), u(X), atol=ulp(100))
     assert jnp.allclose((p * p)(X), u(X) ** 2, atol=ulp(1000))
+    # A JAXFunction operand is converted, also in a product
+    for w in (p + u, p * u, u * p):
+        assert isinstance(w, OrthogonalExpansion)
+    assert jnp.allclose((p * u)(X), u(X) ** 2, atol=ulp(1000))
 
 
 def test_sizes():
@@ -281,6 +323,16 @@ def test_rfourier_arithmetic():
     assert jnp.allclose(a.resize(9).resize(5).coef, a.coef, atol=ulp(10))
     with pytest.raises(NotImplementedError):
         a.mul_x()
+    # A real field stays real
+    assert jnp.allclose((a / 2 + 1.5)(X), a(X) / 2 + 1.5, atol=ulp(100))
+    for complex_result in (
+        lambda: 1j * a,
+        lambda: a / 1j,
+        lambda: a + 0.5j,
+        lambda: sp.I - a,
+    ):
+        with pytest.raises(TypeError, match="real fields"):
+            complex_result()
 
 
 def test_rfourier_from_expr_to_jaxfunction():
@@ -302,3 +354,11 @@ def test_from_expr_class_unresolved():
     x = Chebyshev.Chebyshev(2).system.x
     with pytest.raises(ValueError, match="not resolved"):
         OrthogonalExpansion.from_expr(sp.Abs(x), Chebyshev.Chebyshev, N_max=32)
+
+
+def test_from_expr_class_rejects_an_aliased_candidate():
+    # cos(16x) is exactly 1 at the 16 Fourier points, so its projection there is
+    # a constant with an empty tail; off the mesh it is wrong by up to 2.
+    x = Fourier.Fourier(2).system.x
+    with pytest.raises(ValueError, match="not resolved"):
+        OrthogonalExpansion.from_expr(sp.cos(16 * x), Fourier.Fourier, N_max=16)

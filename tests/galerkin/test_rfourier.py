@@ -21,7 +21,7 @@ from jaxfun.galerkin import (
     TensorProduct,
     TensorProductSpace,
 )
-from jaxfun.galerkin.arguments import TestFunction, TrialFunction
+from jaxfun.galerkin.arguments import JAXFunction, TestFunction, TrialFunction
 from jaxfun.galerkin.Fourier import Fourier, RFourier
 from jaxfun.galerkin.inner import inner, project
 from jaxfun.la import BaseMatrix
@@ -142,6 +142,25 @@ def test_nyquist_padding_matches_evaluate() -> None:
     x = jnp.linspace(0, 2 * np.pi, 12, endpoint=False)
     assert jnp.abs(R.backward(c, 12) - R.evaluate(x, c)).max() < ulp(100)
     assert jnp.abs(R.forward(R.backward(c, 12)) - c).max() < ulp(100)
+
+
+def test_padding_a_truncated_vector_matches_evaluate() -> None:
+    """A vector short of the Nyquist has only interior modes, and none halved."""
+    R = RFourier(8)
+    c = jnp.array([0.0, 1.0])
+    x = jnp.linspace(0, 2 * np.pi, 12, endpoint=False)
+    assert jnp.abs(R.backward(c, 12) - R.evaluate(x, c)).max() < ulp(100)
+
+
+def test_equal_size_with_another_layout_is_not_added() -> None:
+    """Six coefficients with the Nyquist at index 4 (one padding) and at 5 do not
+    combine on the coefficients, so the sum stays symbolic."""
+    A, B = RFourier(8, n_extra=1), RFourier(10, n_extra=0)
+    assert A.N == B.N
+    u = JAXFunction(jnp.zeros(6).at[1].set(1), A)
+    v = JAXFunction(jnp.zeros(6).at[4].set(1), B)
+    assert isinstance(u + v, sp.Add)
+    assert isinstance(u + JAXFunction(jnp.ones(6), A), JAXFunction)
 
 
 def test_complex_samples_are_rejected() -> None:

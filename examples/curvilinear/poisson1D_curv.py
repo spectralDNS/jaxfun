@@ -38,7 +38,7 @@ t = sp.Symbol("t", real=True)
 rv = (sp.sin(2 * sp.pi * t), sp.cos(2 * sp.pi * t), 2 * t)
 C = get_CoordSys("C", sp.Lambda((t,), rv))
 
-N = 28
+N = 38
 bcs = {"left": {"D": 0}, "right": {"D": 0}}
 D = FunctionSpace(N, space, bcs, system=C, name="D", fun_str="phi")
 v = TestFunction(D)

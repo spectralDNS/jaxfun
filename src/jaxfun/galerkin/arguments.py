@@ -1309,7 +1309,8 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         """
         from .expansion import OrthogonalExpansion
 
-        assert self.functionspace.dims == 1, "Only 1D spaces supported for expansion"
+        if self.functionspace.dims != 1:
+            raise ValueError("Only 1D spaces supported for expansion")
 
         return OrthogonalExpansion.from_jaxfunction(self)
 

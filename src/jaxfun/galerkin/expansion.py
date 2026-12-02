@@ -1,7 +1,7 @@
 """Orthogonal series with exact arithmetic.
 
 `OrthogonalExpansion` is a function u(x) = sum_k c_k psi_k(x) in a 1D orthogonal
-basis (Chebyshev, Legendre, Jacobi, Ultraspherical, Fourier), much like the
+basis (Chebyshev, Legendre, Jacobi, Ultraspherical, Fourier, RFourier), much like the
 series classes of `numpy.polynomial`. Unlike a `JAXFunction`, which is a
 symbolic argument of weak forms and keeps the size of its function space, an
 expansion grows as needed: the product of two expansions holds the exact
@@ -39,7 +39,8 @@ class OrthogonalExpansion(nnx.Pytree):
     * ``c * u`` and ``u / c`` for a number c. For RFourier, whose expansions
       are real fields, c and added numbers must be real.
     * ``u * w`` of lengths M and N, of length ``M + N - 1`` (``M + N`` for
-      Fourier), and ``u**n`` for an integer n >= 0.
+      complex Fourier, but ``M + N - 1`` for RFourier), and ``u**n`` for an
+      integer n >= 0.
     * ``p * u`` for a polynomial p in the coordinate x of the basis, for
       example ``x * u`` or ``(x**2 - 1) * u``, of length ``N + deg(p)``.
       Not for Fourier, where x is not a basis function.

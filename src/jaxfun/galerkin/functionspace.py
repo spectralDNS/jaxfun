@@ -48,6 +48,7 @@ def FunctionSpace[T: OrthogonalSpace](
     system: CoordSys | None = None,
     name: str | None = None,
     fun_str: str | None = None,
+    fun_str_b: str | None = None,
     **kw,
 ) -> T: ...
 @overload
@@ -59,6 +60,7 @@ def FunctionSpace(
     system: CoordSys | None = None,
     name: str | None = None,
     fun_str: str | None = None,
+    fun_str_b: str | None = None,
     **kw,
 ) -> DirectSum | Composite: ...
 def FunctionSpace(
@@ -69,6 +71,7 @@ def FunctionSpace(
     system: CoordSys | None = None,
     name: str | None = None,
     fun_str: str | None = None,
+    fun_str_b: str | None = None,
     **kw,
 ) -> OrthogonalSpace | DirectSum | Composite:
     """Return a (possibly boundary-constrained) function space instance.
@@ -96,8 +99,12 @@ def FunctionSpace(
             boundary constraints. See module docstring for format.
         domain: Physical Domain (maps to reference domain internally).
         system: Optional CoordSys for curvilinear mappings.
-        name: Name of the resulting space (used for symbolic function ids).
+        name: Name of the resulting space. With inhomogeneous boundary
+            conditions it names the direct sum, whose summands are named
+            `name_0` (homogeneous) and `name_b` (lifting).
         fun_str: Basis function symbol stem.
+        fun_str_b: Basis function symbol stem of the lifting (default "B"),
+            used only with inhomogeneous boundary conditions.
         **kw: Extra keyword arguments forwarded to the base `space`
             constructor (e.g. alpha/beta for Jacobi, lambda_/normalization for
             Ultraspherical) or, with bcs, to the composite (scaling, stencil).
@@ -149,10 +156,9 @@ def FunctionSpace(
         if bcs.is_homogeneous():
             return C
         kwb = {}
-        if "name" in kw:
-            kwb["name"] = kw["name"] + "_b"
-        # The lifting keeps its own fun_str, B, since fun_str names the basis
-        # of the unknown
+        if fun_str_b is not None:
+            kwb["fun_str"] = fun_str_b
+        kwb.update(C.orthogonal.parameters)
 
         B = BCGeneric(
             space,
@@ -161,9 +167,10 @@ def FunctionSpace(
             system=system,
             num_quad_points=N,
             **kwb,
-            **C.orthogonal.parameters,
         )
-        C.name += "_0"
-        return DirectSum(C, B)
+        name = C.name
+        C.name = name + "_0"
+        B.name = name + "_b"
+        return DirectSum(C, B, name=name)
 
     return space(N, domain=domain, system=system, **kw)

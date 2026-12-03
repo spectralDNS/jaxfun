@@ -116,7 +116,7 @@ class Chebyshev(Jacobi):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Chebyshev",
+        name: str = "T",
         fun_str: str = "T",
         **kw,
     ) -> None:
@@ -569,7 +569,7 @@ class Heinrichs(Composite):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Heinrichs",
+        name: str = "H",
         fun_str: str = "H",
         **kw,
     ) -> None:

@@ -379,7 +379,7 @@ class Composite(OrthogonalSpace):
         orthogonal: type[Jacobi],
         bcs: BoundaryConditions | dict,
         domain: Domain | None = None,
-        name: str = "Composite",
+        name: str = "C",
         fun_str: str = "phi",
         system: CoordSys | None = None,
         stencil: Stencil | dict | None = None,
@@ -722,10 +722,9 @@ class BCGeneric(Composite):
         orthogonal: type[Jacobi],
         bcs: dict,
         domain: Domain | None = None,
-        name: str = "BCGeneric",
+        name: str = "B",
         fun_str: str = "B",
         system: CoordSys | None = None,
-        stencil: dict | None = None,
         num_quad_points: int = 0,
         **kw: Any,
     ) -> None:
@@ -838,6 +837,18 @@ def _refuse_forward(name: str) -> NoReturn:
     )
 
 
+def _name_is_composed(space: Any) -> bool:
+    """Return whether the name of `space` is only its composition."""
+    return space.name == getattr(space, "composition", None)
+
+
+def _compose_name(symbol: str, spaces: Iterable[Any]) -> str:
+    """Return the names of `spaces` joined by `symbol`, composed ones bracketed."""
+    return symbol.join(
+        f"({s.name})" if _name_is_composed(s) else s.name for s in spaces
+    )
+
+
 class DirectSum:
     """Direct sum V = Composite ⊕ BCGeneric lifting boundary data.
 
@@ -847,11 +858,13 @@ class DirectSum:
     Args:
         a: Composite (homogeneous) space.
         b: BCGeneric boundary lifting space.
+        name: Name of the direct sum; defaults to `composition`.
 
     Attributes:
         basespaces: [a, b]
         bcs: BoundaryConditions reference.
         num_dofs: Free DOFs (from Composite part).
+        composition: Pretty direct sum name (e.g. "V_0⊕V_b").
     """
 
     is_transient = False
@@ -863,11 +876,12 @@ class DirectSum:
     # `DirectSum` is not one.
     is_hermitian_half = False
 
-    def __init__(self, a: Composite, b: BCGeneric) -> None:
+    def __init__(self, a: Composite, b: BCGeneric, name: str | None = None) -> None:
         assert isinstance(b, BCGeneric)
         self.basespaces: tuple[Composite, BCGeneric] = (a, b)
         self.bcs = b.bcs
-        self.name = direct_sum_symbol.join([i.name for i in [a, b]])
+        self.composition = _compose_name(direct_sum_symbol, (a, b))
+        self.name = name if name is not None else self.composition
         self.system: CoordSys = a.system
         self.N: int = a.N
         self._num_quad_points = a._num_quad_points
@@ -1310,7 +1324,7 @@ class GalerkinRecombined(_TestSpace, Composite):
     Args:
         pg: The Petrov-Galerkin test space.
         trial: The trial space it tests, a composite or an orthogonal space.
-        name: Space name.
+        name: Space name (default "G").
         fun_str: Symbol stem for basis functions.
 
     References:
@@ -1356,7 +1370,7 @@ class GalerkinRecombined(_TestSpace, Composite):
             type(trial.orthogonal),
             trial.bcs or {},
             domain=trial.domain,
-            name=name if name is not None else pg.name + "_GR",
+            name=name if name is not None else "GR",
             fun_str=fun_str if fun_str is not None else pg.fun_str,
             system=trial.system,
             stencil=pg.stencil.with_overrides(overrides),
@@ -1501,7 +1515,7 @@ class TauRecombined(_TestSpace, Composite):
             type(orth),
             trial.bcs,
             domain=trial.domain,
-            name=name if name is not None else base.name + "_tau",
+            name=name if name is not None else "TAU",
             fun_str=fun_str if fun_str is not None else base.fun_str,
             system=trial.system,
             stencil=base.stencil.with_overrides(rows),
@@ -1788,13 +1802,13 @@ def get_stencil_matrix(bcs: BoundaryConditions, orthogonal: Jacobi) -> dict:
     ):
         return {0: 1, 2: -1}
     if "".join(bcs.orderednames()) == "LDLNRDRN":
-        if orthogonal.name == "Legendre":
+        if isinstance(orthogonal, Legendre):
             return {
                 0: 1,
                 2: 2 * (-2 * n - 5) / (2 * n + 7),
                 4: (2 * n + 3) / (2 * n + 7),
             }
-        elif orthogonal.name == "Chebyshev":
+        elif isinstance(orthogonal, Chebyshev):
             return {0: 1, 2: 2 * (-n - 2) / (n + 3), 4: (n + 1) / (n + 3)}
 
     def simplify(expr: sp.Expr) -> sp.Expr:

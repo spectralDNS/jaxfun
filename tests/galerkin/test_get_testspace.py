@@ -102,6 +102,26 @@ def test_tensorproduct_galerkin_testspace_is_the_space_itself():
     assert T.get_testspace("G", name="V") is not T
 
 
+def test_product_derived_names():
+    # A composed name is recomposed for derived spaces, a given one carried over
+    D = FunctionSpace(10, Chebyshev.Chebyshev, bcs=DD, name="D")
+    T = TensorProduct(D, D)
+    assert T.name == T.composition == "D⊗D"
+    assert T.get_testspace("GR").name == "G⊗G"
+    assert T.get_orthogonal().name == "T⊗T"
+    W = CartesianProduct(T, T)
+    assert W.name == W.composition == "(D⊗D)×(D⊗D)"
+    assert W.get_testspace("GR").name == "(G⊗G)×(G⊗G)"
+    assert W.get_orthogonal().name == "(T⊗T)×(T⊗T)"
+    assert CartesianProduct(W, T).name == "((D⊗D)×(D⊗D))×(D⊗D)"
+    Z = TensorProduct(D, D, name="Z")
+    assert Z.get_testspace("GR").name == "Z"
+    assert Z.get_orthogonal().name == "Z_o"
+    V = CartesianProduct(Z, Z, name="V")
+    assert V.get_testspace("GR").name == "V"
+    assert V.get_orthogonal().name == "V_o"
+
+
 def _inhomogeneous() -> tuple[DirectSumTPS, list]:
     Dx = FunctionSpace(8, Chebyshev.Chebyshev, bcs=DD)
     Dy = FunctionSpace(8, Chebyshev.Chebyshev, bcs={"left": {"D": 1}})

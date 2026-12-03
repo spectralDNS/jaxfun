@@ -107,11 +107,11 @@ def test_product_derived_names():
     D = FunctionSpace(10, Chebyshev.Chebyshev, bcs=DD, name="D")
     T = TensorProduct(D, D)
     assert T.name == T.composition == "D⊗D"
-    assert T.get_testspace("GR").name == "G⊗G"
+    assert T.get_testspace("GR").name == "GR⊗GR"
     assert T.get_orthogonal().name == "T⊗T"
     W = CartesianProduct(T, T)
     assert W.name == W.composition == "(D⊗D)×(D⊗D)"
-    assert W.get_testspace("GR").name == "(G⊗G)×(G⊗G)"
+    assert W.get_testspace("GR").name == "(GR⊗GR)×(GR⊗GR)"
     assert W.get_orthogonal().name == "(T⊗T)×(T⊗T)"
     assert CartesianProduct(W, T).name == "((D⊗D)×(D⊗D))×(D⊗D)"
     Z = TensorProduct(D, D, name="Z")

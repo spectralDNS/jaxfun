@@ -154,22 +154,19 @@ def check_if_nonlinear_in_jaxfunction(a: sp.Basic) -> bool:
     if not len(jaxfunctions):
         return False
 
+    def _degree_above_one(expr: sp.Basic) -> bool:
+        # doit gives every occurrence of a JAXFunction its own coefficient
+        # symbol, so u + du/dx holds two. Count the degree in all of them
+        # together, by scaling each with one t.
+        t = sp.Dummy("t")
+        scaled = expr.xreplace({jf: t * jf for jf in get_jaxfunctions(expr)})
+        return sp.diff(scaled, t, 2) != 0
+
     def _is_nonlinear_in_jaxfunction(a: sp.Basic) -> bool:
         ad = a.doit(linear=True)  # assume linear
         if ad.is_Vector:
-            for comp in ad.components.values():
-                jf = get_jaxfunctions(comp)
-                if len(jf) > 1:
-                    return True
-                jf = jf.pop()
-                if sp.diff(comp, jf, 2) != 0:
-                    return True
-            return False
-        jf = get_jaxfunctions(ad)
-        if len(jf) > 1:
-            return True
-        jf = jf.pop()
-        return sp.diff(ad, jf, 2) != 0
+            return any(_degree_above_one(comp) for comp in ad.components.values())
+        return _degree_above_one(ad)
 
     if len(jaxfunctions) > 1:
         return any(_is_nonlinear_in_jaxfunction(s) for s in a.args)

@@ -123,10 +123,9 @@ def test_weak_robin_1d() -> None:
     # -u'' = f, u(-1) = 1 in the basis, u'(1) + alpha u(1) = g weakly
     alpha = 2
     D = FunctionSpace(8, Legendre, {"left": {"D": 1}})
-    V = FunctionSpace(8, Legendre, {"left": {"D": 0}})
     x = D.system.base_scalars()[0]
     ue = 1 + (x + 1) ** 3 - (x + 1) ** 2
-    u, v = TrialFunction(D), TestFunction(V)
+    u, v = TrialFunction(D), TestFunction(D)
     n = D.system.unit_normal
     A, b = inner(Dot(Grad(u), Grad(v)) + v * Div(Grad(ue)), kind="system")
     Ar, br = inner(alpha * u * v, boundary="right", kind="system")
@@ -147,8 +146,7 @@ def test_weak_robin_2d_with_lifting() -> None:
     ue = (1 + x) * y**3 + x**2 * y
     bcs = {"left": {"D": ue.subs(x, -1)}, "right": {"D": ue.subs(x, 1)}}
     T = TensorProduct(FunctionSpace(6, Legendre, bcs), FunctionSpace(6, Legendre))
-    P = T.get_testspace("G")
-    u, v = TrialFunction(T), TestFunction(P)
+    u, v = TrialFunction(T), TestFunction(T)
     A, b = inner(Dot(Grad(u), Grad(v)) + v * Div(Grad(ue)), kind="system")
     Ar, br = inner(alpha * u * v, boundary=1, kind="system")
     g = load(v, Dot(Grad(ue), C.unit_normal) + alpha * ue, boundary=1)

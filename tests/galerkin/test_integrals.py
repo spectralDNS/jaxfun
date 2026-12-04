@@ -47,6 +47,15 @@ def test_domain_and_boundary_integrals(family) -> None:
     assert inner(1, uh**2) == pytest.approx(float(exact), rel=TOL)
 
 
+def test_sum_of_linear_terms_on_a_boundary() -> None:
+    # Each occurrence of uh gets its own coefficient symbol, but the sum is linear
+    T = rectangle(Legendre)
+    x, y = T.system.base_scalars()
+    uh = JAXFunction(project(x**2 * y, T), T)
+    both = inner(1, 2 * uh + uh.diff(x), boundary=(1, "right"))
+    assert both == pytest.approx(28, rel=TOL)  # int_0^2 3(2x^2 + 2x) dx
+
+
 def test_1d() -> None:
     D = FunctionSpace(5, Chebyshev, domain=(0, 4))
     x = D.system.base_scalars()[0]

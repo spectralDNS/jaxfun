@@ -77,9 +77,8 @@ bcsx = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
 D0 = FunctionSpace(M, Legendre, bcsx, name="D0", fun_str="phi")
 D1 = FunctionSpace(M, Legendre, name="D1", fun_str="psi")  # no condition
 T = TensorProduct(D0, D1, system=C, name="T")
-P = T.get_testspace("G")
 
-v = TestFunction(P, name="v")
+v = TestFunction(T, name="v")
 u = TrialFunction(T, name="u")
 
 # (grad(u), grad(v)) - (f, v) with f = -div(grad(ue))

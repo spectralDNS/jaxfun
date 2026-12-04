@@ -327,9 +327,8 @@ class TestPoly5FirstDerivativeMatrixGWithCoefficient:
     @pytest.mark.parametrize("N,q", [(6, 1), (8, 2)])
     def test_values_match_quadrature(self, space_fn, N, q):
         U = FunctionSpace(N, space_fn, bcs={"left": {"D": 0}, "right": {"D": 0}})
-        V = U.get_testspace(kind="G")
         u = TrialFunction(U)
-        v = TestFunction(V)
+        v = TestFunction(U)
         x = U.system.x
         M = inner(
             x**q * v * u.diff(x, 1),
@@ -338,7 +337,7 @@ class TestPoly5FirstDerivativeMatrixGWithCoefficient:
             kind="bilinear",
         )
         assert M is not None
-        ref = _quad_matrix_composite(V, U, 1, q)
+        ref = _quad_matrix_composite(U, U, 1, q)
         err = float(jnp.linalg.norm(M.todense() - ref))
         scale = float(jnp.linalg.norm(M.todense()))
         assert err / max(scale, 1.0) < ulp(100), (
@@ -392,9 +391,8 @@ class TestPoly5SecondDerivativeMatrixGWithCoefficient:
     @pytest.mark.parametrize("N,q", [(6, 1), (8, 2)])
     def test_values_match_quadrature(self, space_fn, N, q):
         U = FunctionSpace(N, space_fn, bcs={"left": {"D": 0}, "right": {"D": 0}})
-        V = U.get_testspace(kind="G")
         u = TrialFunction(U)
-        v = TestFunction(V)
+        v = TestFunction(U)
         x = U.system.x
         M = inner(
             x**q * v * u.diff(x, 2),
@@ -403,7 +401,7 @@ class TestPoly5SecondDerivativeMatrixGWithCoefficient:
             kind="bilinear",
         )
         assert M is not None
-        ref = _quad_matrix_composite(V, U, 2, q)
+        ref = _quad_matrix_composite(U, U, 2, q)
         err = float(jnp.linalg.norm(M.todense() - ref))
         scale = float(jnp.linalg.norm(M.todense()))
         assert err / max(scale, 1.0) < ulp(100), (
@@ -465,9 +463,8 @@ class TestLegendreGalerkinCompositeSweep:
         U = FunctionSpace(
             N, Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}}, domain=domain
         )
-        V = U.get_testspace(kind="G")
         u = TrialFunction(U)
-        v = TestFunction(V)
+        v = TestFunction(U)
         x = U.system.x
         M = inner(
             x**q * v.diff(x, i) * u.diff(x, j),
@@ -476,7 +473,7 @@ class TestLegendreGalerkinCompositeSweep:
             kind="bilinear",
         )
         assert M is not None
-        ref = _quad_matrix_composite(V, U, j, q, dv=i)
+        ref = _quad_matrix_composite(U, U, j, q, dv=i)
         err = float(jnp.linalg.norm(M.todense() - ref))
         scale = float(jnp.linalg.norm(ref))
         assert err / max(scale, 1.0) < ulp(100), (
@@ -568,9 +565,8 @@ class TestLegendreBiharmonic:
     @pytest.mark.parametrize("q", [0, 1, 2])
     def test_values_match_quadrature(self, domain, i, j, q):
         U = FunctionSpace(14, Legendre, bcs=_BIHARMONIC, domain=domain)
-        V = U.get_testspace(kind="G")
         u = TrialFunction(U)
-        v = TestFunction(V)
+        v = TestFunction(U)
         x = U.system.x
         M = inner(
             x**q * v.diff(x, i) * u.diff(x, j),
@@ -579,7 +575,7 @@ class TestLegendreBiharmonic:
             kind="bilinear",
         )
         assert M is not None
-        ref = _quad_matrix_composite(V, U, j, q, dv=i)
+        ref = _quad_matrix_composite(U, U, j, q, dv=i)
         err = float(jnp.linalg.norm(M.todense() - ref))
         scale = float(jnp.linalg.norm(ref))
         # Looser than elsewhere because the quadrature reference is the noisy
@@ -703,12 +699,11 @@ def test_shifted_domain_with_coefficient(domain, q):
     U = FunctionSpace(
         8, Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}}, domain=domain
     )
-    V = U.get_testspace(kind="G")
     u = TrialFunction(U)
-    v = TestFunction(V)
+    v = TestFunction(U)
     x = U.system.x
     M = inner(x**q * v * u, sparse=True, use_precomputed_matrices=True, kind="bilinear")
-    ref = _quad_matrix_composite(V, U, 0, q)
+    ref = _quad_matrix_composite(U, U, 0, q)
     err = float(jnp.linalg.norm(M.todense() - ref))
     assert err / max(float(jnp.linalg.norm(ref)), 1.0) < ulp(100)
 

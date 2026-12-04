@@ -310,7 +310,7 @@ def _(mo):
     $$
     \begin{align}
     -\nabla^2 u &= f && \text{in } \Omega, \\
-    u &= g && \text{on } \xi = \pm 1, \\
+    u &= u_D && \text{on } \xi = \pm 1, \\
     \nabla u \cdot \mathbf{n} &= k && \text{on } \eta = -1, \\
     \nabla u \cdot \mathbf{n} + \alpha u &= h && \text{on } \eta = 1.
     \end{align}
@@ -334,7 +334,33 @@ def _(mo):
     (\nabla u, \nabla v) + \alpha \int_{\eta = 1} u v \, dS = (f, v) + \int_{\eta = -1} k v \, dS + \int_{\eta = 1} h v \, dS,
     $$
 
-    where the two boundary conditions are imposed weakly, through the boundary integrals. The integration by parts needs an unweighted inner product, so we use Legendre polynomials. The manufactured solution $u_e = \sin(x/2) \cos(y/3) + xy/4$ gives the data $f$, $g$, $k$ and $h$, with $\alpha = 2$. The bilinear boundary term also gets a contribution from the lifting of the Dirichlet data, so it is assembled with `kind="system"`, like the domain integral.
+    where the two boundary conditions are imposed weakly, through the boundary integrals.
+
+    ### Separable forms
+
+    The integrals hold the surface element $\sqrt{g}$, and since $g^{ij} = \operatorname{adj}(g)_{ij} / g$, with $\operatorname{adj}(g)$ the adjugate of the metric tensor, the first one is
+
+    $$
+    (\nabla u, \nabla v) = \int \frac{\operatorname{adj}(g)_{ij}}{\sqrt{g}} \, \partial_i u \, \partial_j v \, d\xi \, d\eta.
+    $$
+
+    For the bilinear map $g_{ij}$ is polynomial and $\sqrt{g} = (17 - 4\xi - 3\eta)/8$ is linear, but $1/\sqrt{g}$ is not a function of $\xi$ times a function of $\eta$. `inner` then returns a `TensorMatrix`, a dense operator on all the coefficients, rather than a sum of Kronecker products (`TPMatrices`). The remedy is to test with $w = g v$ instead of $v$. Then
+
+    $$
+    (\nabla u, \nabla w) = \int \operatorname{adj}(g)_{ij} \, \partial_i u \left( \sqrt{g} \, \partial_j v + 2 v \, \partial_j \sqrt{g} \right) d\xi \, d\eta,
+    $$
+
+    where every term is a polynomial, and a sum of separable terms. A single power of $\sqrt{g}$ is not enough, since the derivative of $\sqrt{g} v$ brings back $\partial_j \sqrt{g} / \sqrt{g}$. The weak form becomes
+
+    $$
+    (\nabla u, \nabla w) + \alpha \int_{\eta = 1} u w \, dS = (f, w) + \int_{\eta = -1} k w \, dS + \int_{\eta = 1} h w \, dS, \quad w = g v.
+    $$
+
+    The test functions $w$ differ from the trial functions, so this is a Petrov-Galerkin method. It is still consistent, since the exact solution satisfies the weak form for every $w$, and $w$ vanishes on the Dirichlet edges like $v$. In code, $w$ is `C.sg**2 * v`.
+
+    Testing with $w = g v$ amounts to integration by parts in an inner product weighted with $g$, much like the weight $1/\sqrt{1 - \xi^2}$ of a Chebyshev basis. The weight $g$ is smooth and positive up to the boundary, so the boundary integrals with $w$ exist. It is also part of $w$, so `Grad(w)` differentiates it along with $v$. The Chebyshev weight has neither property. It is infinite at the ends of each axis, so the integrals over the flux and Robin edges $\eta = \pm 1$ would not exist. And `inner` applies it in the quadrature, after `Grad` is taken, so `Dot(Grad(u), Grad(v))` would miss its derivative. That is why we use Legendre polynomials, which have no weight.
+
+    The manufactured solution $u_e = \sin(x/2) \cos(y/3) + xy/4$ gives the data $f$, $u_D$, $k$ and $h$, with $\alpha = 2$. The bilinear boundary term also gets a contribution from the lifting of the Dirichlet data, so it is assembled with `kind="system"`, like the domain integral.
     """)
     return
 
@@ -368,17 +394,20 @@ def _(
             name="V",
         )
         u, v = TrialFunction(V, name="u"), TestFunction(V, name="v")
+        w = C.sg**2 * v
         n = C.unit_normal
-        # (grad u, grad v) - (f, v), with f = -div(grad(ue))
-        A, b = inner(Dot(Grad(u), Grad(v)) + v * Div(Grad(ue)), kind="system")
-        Ar, br = inner(alpha * u * v, boundary=(1, "right"), kind="system")
-        k = inner(v, Dot(Grad(ue), n), boundary=(1, "left"), kind="linear")
+        # (grad u, grad w) - (f, w), with f = -div(grad(ue))
+        A, b = inner(Dot(Grad(u), Grad(w)) + w * Div(Grad(ue)), kind="system")
+        Ar, br = inner(alpha * u * w, boundary=(1, "right"), kind="system")
+        k = inner(w, Dot(Grad(ue), n), boundary=(1, "left"), kind="linear")
         h = inner(
-            v, Dot(Grad(ue), n) + alpha * ue, boundary=(1, "right"), kind="linear"
+            w, Dot(Grad(ue), n) + alpha * ue, boundary=(1, "right"), kind="linear"
         )
-        return V, (A + Ar).solve(b + br + k + h)
+        S = A + Ar
+        return V, S, S.solve(b + br + k + h)
 
-    V, uh = solve(20)
+    V, S, uh = solve(20)
+    print(type(S).__name__, "with", len(S.tpmats), "terms")
     return V, alpha, ue, uh
 
 
@@ -415,23 +444,23 @@ def _(mo):
     mo.md(r"""
     ## Postprocessing
 
-    The solution can be integrated as well, once it is wrapped in a `JAXFunction` $w$. Its total flux out of the domain equals the integral of its Laplacian, and the mean of the Robin condition on $\eta = 1$ matches that of the data $h$. An integrand of `inner(1, ...)` must hold a `JAXFunction`, so to integrate $h$ the exact solution is projected first.
+    The solution can be integrated as well, once it is wrapped in a `JAXFunction` $U$. Its total flux out of the domain equals the integral of its Laplacian, and the mean of the Robin condition on $\eta = 1$ matches that of the data $h$. An integrand of `inner(1, ...)` must hold a `JAXFunction`, so to integrate $h$ the exact solution is projected first.
     """)
     return
 
 
 @app.cell
 def _(C, Div, Dot, Grad, JAXFunction, V, alpha, inner, project, ue, uh):
-    w = JAXFunction(uh, V, name="w")
+    U = JAXFunction(uh, V, name="U")
     O = V.get_orthogonal()
     e = JAXFunction(project(ue, O), O, name="e")
     n = C.unit_normal
 
-    print("total flux:           ", inner(1, Dot(Grad(w), n), boundary="all"))
-    print("integral of Laplacian:", inner(1, Div(Grad(w))))
+    print("total flux:           ", inner(1, Dot(Grad(U), n), boundary="all"))
+    print("integral of Laplacian:", inner(1, Div(Grad(U))))
     print(
         "Robin, solution:      ",
-        inner(1, Dot(Grad(w), n) + alpha * w, boundary=(1, "right")),
+        inner(1, Dot(Grad(U), n) + alpha * U, boundary=(1, "right")),
     )
     print(
         "Robin, data h:        ",
@@ -447,7 +476,8 @@ def _(mo):
 
     * `inner(..., boundary=...)` integrates over the ends of the non-periodic axes: `(axis, side)`, `axis`, `"all"` or a list of these, and `"left"`, `"right"` or `"all"` in 1D.
     * `C.unit_normal` is the outward unit normal, $\pm \mathbf{b}^i / |\mathbf{b}^i|$ on the ends of axis $i$, and the surface element is $\sqrt{g} \sqrt{g^{ii}} \prod_{j \ne i} dq^j$. Both follow from the metric of the coordinate system, also for curvilinear coordinates.
-    * A boundary integral with test (and trial) functions has the same form as a domain integral, and the two are added to impose flux and Robin conditions weakly. Use Legendre for these, since the weak form needs an unweighted inner product.
+    * A boundary integral with test (and trial) functions has the same form as a domain integral, and the two are added to impose flux and Robin conditions weakly. Use Legendre for these, since the Chebyshev weight is infinite on the boundary.
+    * A smooth weight can go into the test function instead. On a mapped domain a power of $\sqrt{g}$, like $w = g v$ on the quadrilateral, can make the forms separable.
     * Without a test function, `inner(1, f)` returns the integral of `f` over the domain or the boundary, unweighted for every family. `f` must hold a `JAXFunction`, which gives the domain and the default number of quadrature points.
     * Boundary integrals of expressions that are nonlinear in a `JAXFunction` are not supported yet.
     """)

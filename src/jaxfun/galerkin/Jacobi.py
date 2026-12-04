@@ -53,7 +53,7 @@ class Jacobi(OrthogonalSpace):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Jacobi",
+        name: str = "J",
         fun_str: str = "J",
         alpha: Number | float = 0,
         beta: Number | float = 0,

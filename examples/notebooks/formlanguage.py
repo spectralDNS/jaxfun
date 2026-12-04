@@ -137,7 +137,7 @@ def _(mo):
 
     ## Coordinates
 
-    The functions above are functions of $x$, or of $x$ and $y$. These are the coordinates of the coordinate system that each function space carries, `V.system`. A space that is created without a coordinate system gets the Cartesian system `R1`, `R2` or `R3` of its dimension. The coordinates are the base scalars of the system, and the Cartesian unit vectors $\mathbf{i}$, $\mathbf{j}$ (and $\mathbf{k}$ in 3D) are its base vectors:
+    The functions above are functions of $x$, or of $x$ and $y$. These are the coordinates of the coordinate system that each function space carries, `V.system`. A space that is created without a coordinate system gets the Cartesian system of its dimension. The coordinates are the base scalars of the system, and the Cartesian unit vectors $\mathbf{i}$, $\mathbf{j}$ (and $\mathbf{k}$ in 3D) are its base vectors:
     """)
     return
 
@@ -229,7 +229,7 @@ def _(FunctionSpace, Legendre, N, TestFunction, TrialFunction, display):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    The trial function is the sum $u = u_0 + u_b$ of a function $u_0 \in D_0$, with $N-2$ unknown coefficients, and the lifting $u_b \in D_b$, whose coefficients are fixed by the boundary values. The lifting has one basis function per boundary condition, always named $B$, and its coefficients are the boundary values themselves. Its index $j'$ counts boundary conditions, and is unrelated to the index $j$ of $D_0$:
+    The trial function is the sum $u = u_0 + u_b$ of a function $u_0 \in D_0$, with $N-2$ unknown coefficients, and the lifting $u_b \in D_b$, whose coefficients are fixed by the boundary values. The lifting has one basis function per boundary condition, named $B$, and its coefficients are the boundary values themselves. Its index $j'$ counts boundary conditions, and is unrelated to the index $j$ of $D_0$:
 
     $$
     u(x) = \sum_{j=0}^{N-3} \hat{u}_j \psi_j(x) + \sum_{j'=0}^{1} g_{j'} B_{j'}(x), \quad (g_0, g_1) = (0, 1).
@@ -886,9 +886,9 @@ def _(mo):
 def _(display):
     from jaxfun.pinns import FlaxFunction, MLPSpace
 
-    M1 = MLPSpace([20], dims=1, rank=0, name="M1")
-    M2 = MLPSpace([20], dims=2, rank=0, name="M2")
-    M3 = MLPSpace([20], dims=2, rank=1, name="M3")
+    M1 = MLPSpace([20], dims=1, rank=0, name="M_1")
+    M2 = MLPSpace([20], dims=2, rank=0, name="M_2")
+    M3 = MLPSpace([20], dims=2, rank=1, name="M_3")
 
     def _():
         a = FlaxFunction(M1, name="a")

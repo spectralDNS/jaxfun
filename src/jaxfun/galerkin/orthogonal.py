@@ -80,7 +80,7 @@ class OrthogonalSpace(BaseSpace):
         *,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "OrthogonalSpace",
+        name: str = "O",
         fun_str: str = "psi",
         **kw,
     ) -> None:

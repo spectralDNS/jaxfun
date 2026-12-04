@@ -472,7 +472,7 @@ class OrthogonalExpansion(nnx.Pytree):
             base = base * base
 
     def __repr__(self) -> str:
-        return f"OrthogonalExpansion({self.coef}, {self.space.name})"
+        return f"OrthogonalExpansion({self.coef}, {type(self.space).__name__})"
 
     # nnx.Pytree prints its own tree view in __str__
     __str__ = __repr__

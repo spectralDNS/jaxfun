@@ -14,11 +14,12 @@ import jax.numpy as jnp
 from jax import Array
 
 from jaxfun.coordinates import CoordSys
-from jaxfun.galerkin.composite import DirectSum
+from jaxfun.galerkin.composite import DirectSum, _compose_name
 from jaxfun.galerkin.orthogonal import OrthogonalSpace
 from jaxfun.galerkin.tensorproductspace import (
     DirectInstantiationWarning,
     TensorProductSpace,
+    _derived_name,
     multiplication_sign,
 )
 from jaxfun.sharding import physical_sharding, spectral_sharding
@@ -37,30 +38,30 @@ _cartesianproduct_token = object()
 @overload
 def CartesianProduct(
     *basespaces: NNSpace,
-    name: str = "CP",
+    name: str | None = None,
     rank: int | RankTag = RankTag.NONE,
 ) -> CartesianNNSpace: ...
 @overload
 def CartesianProduct(
     *basespaces: MultiDimensionalSpace,
-    name: str = "CP",
+    name: str | None = None,
     rank: Literal[1, RankTag.VECTOR],
 ) -> VectorTensorProductSpace: ...
 @overload
 def CartesianProduct(
     *basespaces: MultiDimensionalSpace,
-    name: str = "CP",
+    name: str | None = None,
     rank: int | RankTag = RankTag.NONE,
 ) -> CartesianTensorProductSpace: ...
 @overload
 def CartesianProduct(
     *basespaces: OneDimensionalSpace,
-    name: str = "CP",
+    name: str | None = None,
     rank: int | RankTag = RankTag.NONE,
 ) -> CartesianProductSpace: ...
 def CartesianProduct(
     *basespaces: Any,
-    name: str = "CP",
+    name: str | None = None,
     rank: int | RankTag = RankTag.NONE,
 ) -> CartesianTensorProductSpace | CartesianProductSpace | CartesianNNSpace:
     """Factory returning the appropriate Cartesian product space.
@@ -71,7 +72,8 @@ def CartesianProduct(
 
     Args:
         *basespaces: Component spaces (all must have the same dims).
-        name: Label for the Cartesian product space.
+        name: Label for the Cartesian product space; defaults to the
+            composition of the component names (e.g. "V0×V1").
         rank: Rank of the Cartesian (tensor) product space.
 
     Returns:
@@ -124,6 +126,7 @@ class CartesianBaseSpace(ABC):
     is_transient = False
     basespaces: Sequence[OneDimensionalSpace | MultiDimensionalSpace]
     name: str
+    composition: str
     _rank: RankTag
 
     @abstractmethod
@@ -161,7 +164,9 @@ class CartesianBaseSpace(ABC):
 
         Args:
             kind: Test space kind, e.g. ``"G"``, ``"PG"``, ``"GR"`` or ``"tau"``.
-            name: Name of the test space; defaults to this space's name.
+            name: Name of the test space; defaults to this space's name, or,
+                if that is only its composition, to the composition of the
+                test spaces.
             tau_basis: The tau polynomials of the ``"tau"`` test space, given
                 to every component. See `TauRecombined`.
         """
@@ -176,7 +181,9 @@ class CartesianBaseSpace(ABC):
         return cast(
             Self,
             CartesianProduct(
-                *spaces, name=self.name if name is None else name, rank=self.rank
+                *spaces,
+                name=_derived_name(self) if name is None else name,
+                rank=self.rank,
             ),
         )
 
@@ -295,8 +302,8 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
     Attributes:
         basespaces: List of component tensor product spaces.
         system: Shared coordinate system.
-        name: Label.
-        tensorname: Joined printable representation.
+        name: Label; defaults to `composition`.
+        composition: Joined printable representation.
         leaf: CartesianTensorProductSpace this space is part of or self.
     """
 
@@ -306,7 +313,7 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
     def __init__(
         self,
         *basespaces: MultiDimensionalSpace,
-        name: str = "CTPS",
+        name: str | None = None,
         rank: int | RankTag = RankTag.NONE,
         _token: object = None,
     ) -> None:
@@ -322,8 +329,8 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
 
         self.basespaces = list(basespaces)
         self.system: CoordSys = self.basespaces[0].system
-        self.name = name
-        self.tensorname = multiplication_sign.join([b.name for b in self.basespaces])
+        self.composition = _compose_name(multiplication_sign, self.basespaces)
+        self.name = name if name is not None else self.composition
         self._spectral_sharding = spectral_sharding if len(jax.devices()) > 1 else None
         self._physical_sharding = physical_sharding if len(jax.devices()) > 1 else None
         self._rank = RankTag(rank) if isinstance(rank, int) else rank
@@ -373,14 +380,14 @@ class CartesianTensorProductSpace(CartesianBaseSpace):
                 if isinstance(space, DirectSumTPS | CartesianTensorProductSpace)
                 else space
             )
-        return CartesianProduct(*f, name=self.name + "_h", rank=self.rank)
+        return CartesianProduct(*f, name=_derived_name(self, "_h"), rank=self.rank)
 
     def get_orthogonal(self) -> CartesianTensorProductSpace:
         if self.is_orthogonal:
             return self
         orthogonal_spaces = [space.get_orthogonal() for space in self.basespaces]
         return CartesianProduct(
-            *orthogonal_spaces, name=self.name + "_o", rank=self.rank
+            *orthogonal_spaces, name=_derived_name(self, "_o"), rank=self.rank
         )
 
     def evaluate_mesh(
@@ -458,8 +465,8 @@ class CartesianProductSpace(CartesianBaseSpace):
     Attributes:
         basespaces: List of component 1D spaces.
         system: Shared coordinate system.
-        name: Label.
-        tensorname: Joined printable representation.
+        name: Label; defaults to `composition`.
+        composition: Joined printable representation.
         leaf: CartesianProductSpace this space is part of or self.
     """
 
@@ -470,7 +477,7 @@ class CartesianProductSpace(CartesianBaseSpace):
     def __init__(
         self,
         *basespaces: OneDimensionalSpace,
-        name: str = "CPS",
+        name: str | None = None,
         rank: int | RankTag = RankTag.NONE,
         _token: object = None,
     ) -> None:
@@ -484,8 +491,8 @@ class CartesianProductSpace(CartesianBaseSpace):
             )
         self.basespaces = list(basespaces)
         self.system: CoordSys = self.basespaces[0].system
-        self.name = name
-        self.tensorname = multiplication_sign.join([b.name for b in self.basespaces])
+        self.composition = _compose_name(multiplication_sign, self.basespaces)
+        self.name = name if name is not None else self.composition
         self._rank = RankTag(rank) if isinstance(rank, int) else rank
         self.leaf: CartesianProductSpace = self
 
@@ -536,14 +543,14 @@ class CartesianProductSpace(CartesianBaseSpace):
                 if isinstance(space, DirectSum | CartesianProductSpace)
                 else space
             )
-        return CartesianProduct(*f, name=self.name + "_h", rank=self.rank)
+        return CartesianProduct(*f, name=_derived_name(self, "_h"), rank=self.rank)
 
     def get_orthogonal(self) -> CartesianProductSpace:
         if self.is_orthogonal:
             return self
         orthogonal_spaces = [space.get_orthogonal() for space in self.basespaces]
         return CartesianProduct(
-            *orthogonal_spaces, name=self.name + "_o", rank=self.rank
+            *orthogonal_spaces, name=_derived_name(self, "_o"), rank=self.rank
         )
 
     def evaluate_mesh(

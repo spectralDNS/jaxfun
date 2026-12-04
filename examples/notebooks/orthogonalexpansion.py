@@ -312,7 +312,7 @@ def _(mo):
     V = V_0 \oplus V_b, \tag{3}
     \end{equation}
 
-    where $V_0$ is the space of Chebyshev polynomials with homogeneous boundary conditions, $u(\pm 1) = 0$, and $V_b$ is a space of lifting functions that take on the boundary values. A function in $V$ is the sum $u = u_0 + u_b$ of $u_0 \in V_0$ and $u_b \in V_b$. Only the $N-2$ coefficients of $u_0$ are unknowns, whereas the coefficients of $u_b$ are fixed by the boundary values. The solution `w` is a `JAXFunction`, which is a known function, so it no longer needs the split. It lives in the orthogonal Chebyshev space, with $u_0$ and the lifting $u_b$ added together in its $N$ coefficients:
+    where $V_0$ is the space of Chebyshev polynomials with homogeneous boundary conditions, $u(\pm 1) = 0$, and $V_b$ is a space of lifting functions that take on the boundary values. A function in $V$ is the sum $u = u_0 + u_b$ of $u_0 \in V_0$ and $u_b \in V_b$. Only the $N-2$ coefficients of $u_0$ are unknowns, whereas the coefficients of $u_b$ are fixed by the boundary values. The solution `w` is a `JAXFunction`, which is a known function, so it no longer needs the split. It lives in the orthogonal Chebyshev space T (the default name for Chebyshev), with $u_0$ and the lifting $u_b$ added together in its $N$ coefficients:
     """)
     return
 

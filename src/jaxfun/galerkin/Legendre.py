@@ -89,7 +89,7 @@ class Legendre(Jacobi):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Legendre",
+        name: str = "L",
         fun_str: str = "P",
         **kw,
     ) -> None:

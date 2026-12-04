@@ -297,7 +297,7 @@ class CartesianNNSpace:
 
     Args:
         *basespaces: Component NNSpace instances (one per variable).
-        name: Label for the space.
+        name: Label for the space (default "CNN").
         rank: Tensor rank of the combined space (typically NONE for mixed).
 
     Attributes:
@@ -311,7 +311,7 @@ class CartesianNNSpace:
     def __init__(
         self,
         *basespaces: NNSpace,
-        name: str = "CNN",
+        name: str | None = None,
         rank: int | RankTag = RankTag.NONE,
     ) -> None:
         if any(isinstance(b, CartesianNNSpace) for b in basespaces):
@@ -320,7 +320,7 @@ class CartesianNNSpace:
                 "not supported — pass component NNSpace objects directly instead."
             )
         self.basespaces: list[NNSpace] = list(basespaces)
-        self.name = name
+        self.name = "CNN" if name is None else name
         self._rank = RankTag(rank) if isinstance(rank, int) else rank
         self.system = basespaces[0].system
         self.dims = basespaces[0].dims

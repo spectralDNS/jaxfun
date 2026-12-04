@@ -41,7 +41,7 @@ class ChebyshevU(Jacobi):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "ChebyshevU",
+        name: str = "U",
         fun_str: str = "U",
         **kw,
     ) -> None:

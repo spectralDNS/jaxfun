@@ -34,7 +34,9 @@ from .composite import (
     BoundaryConditions,
     Composite,
     DirectSum,
+    _compose_name,
     _lambdify_bnd_vals,
+    _name_is_composed,
     _refuse_forward,
     values_dtype,
 )
@@ -45,7 +47,17 @@ multiplication_sign = "\u00d7"
 
 if TYPE_CHECKING:
     from jaxfun.galerkin import CartesianTensorProductSpace
+    from jaxfun.galerkin.cartesianproductspace import CartesianBaseSpace
     from jaxfun.typing import ScalarSpaceType
+
+
+def _derived_name(
+    space: TensorProductSpace | CartesianBaseSpace, suffix: str = ""
+) -> str | None:
+    """Return the name of a space derived from `space`, or None to compose one."""
+    # A name that is only the composition describes the factors rather than
+    # labels the space, so a space derived from it composes its own.
+    return None if _name_is_composed(space) else space.name + suffix
 
 
 IndivisibleError = ValueError
@@ -149,8 +161,8 @@ class TensorProductSpace:
     Attributes:
         basespaces: Ordered list of 1D BaseSpace objects.
         system: Coordinate system (created if None).
-        tensorname: Pretty tensor product name (e.g. "V0⊗V1").
-        name: User label.
+        composition: Pretty tensor product name (e.g. "V0⊗V1").
+        name: User label; defaults to `composition`.
 
     Notes:
         Returned coefficient/tensor shapes follow the ordering of
@@ -163,7 +175,7 @@ class TensorProductSpace:
         self,
         basespaces: Sequence[OrthogonalSpace],
         system: CoordSys | None = None,
-        name: str = "TPS",
+        name: str | None = None,
         leaf: CartesianTensorProductSpace | None = None,
         global_index: int = 0,
         *,
@@ -180,8 +192,8 @@ class TensorProductSpace:
         self.system: CoordSys = R(len(basespaces)) if system is None else system
         self.basespaces: list[OrthogonalSpace] = list(basespaces)
         self._hermitian_axis = _validate_hermitian_axis(self.basespaces)
-        self.name = name
-        self.tensorname = tensor_product_symbol.join([b.name for b in basespaces])
+        self.composition = _compose_name(tensor_product_symbol, basespaces)
+        self.name = name if name is not None else self.composition
         self._spectral_sharding = spectral_sharding if len(jax.devices()) > 1 else None
         self._physical_sharding = physical_sharding if len(jax.devices()) > 1 else None
         self._spmd_local_fn_cache: dict = {}
@@ -530,7 +542,7 @@ class TensorProductSpace:
         return TensorProductSpace(
             orthogonal_spaces,
             system=self.system,
-            name=self.name + "_o",
+            name=_derived_name(self, "_o"),
             _token=_tensorproduct_token,
         )
 
@@ -550,7 +562,9 @@ class TensorProductSpace:
 
         Args:
             kind: Test space kind, e.g. ``"G"``, ``"PG"``, ``"GR"`` or ``"tau"``.
-            name: Name of the test space; defaults to this space's name.
+            name: Name of the test space; defaults to this space's name, or,
+                if that is only its composition, to the composition of the
+                test spaces.
             tau_basis: The tau polynomials of the ``"tau"`` test space, given
                 to every axis; the axes with boundary conditions use them. See
                 `TauRecombined`.
@@ -563,7 +577,9 @@ class TensorProductSpace:
         ):
             return self
         return TensorProduct(
-            *spaces, system=self.system, name=self.name if name is None else name
+            *spaces,
+            system=self.system,
+            name=_derived_name(self) if name is None else name,
         )
 
     def _use_spmd(
@@ -1096,7 +1112,7 @@ def _halve_leading_fourier(
 def TensorProduct(
     *basespaces: OrthogonalSpace | DirectSum,
     system: CoordSys | None = None,
-    name: str = "T",
+    name: str | None = None,
     real: bool = False,
     n_extra: int | None = None,
     _validate_bcs: bool = True,
@@ -1112,7 +1128,8 @@ def TensorProduct(
     Args:
         *basespaces: 1D BaseSpace / DirectSum instances.
         system: Optional global coordinate system.
-        name: Base name for the tensor product space(s).
+        name: Name of the tensor product space; defaults to the composition
+            of the base space names (e.g. "V0⊗V1").
         real: Whether the fields expanded in this space are real. If they are,
             the leading Fourier axis is stored as `RFourier` -- the
             non-negative half of its Hermitian spectrum -- which halves the
@@ -1197,7 +1214,7 @@ class DirectSumTPS(TensorProductSpace):
         self,
         basespaces: list[OrthogonalSpace | DirectSum],
         system: CoordSys,
-        name: str = "DSTPS",
+        name: str | None = None,
         global_index: int = 0,
         leaf: CartesianTensorProductSpace | None = None,
         *,
@@ -1216,8 +1233,8 @@ class DirectSumTPS(TensorProductSpace):
         self.basespaces: list[OrthogonalSpace | DirectSum] = basespaces
         self._hermitian_axis = _validate_hermitian_axis(self.basespaces)
         self.system = system
-        self.name = name
-        self.tensorname = tensor_product_symbol.join([b.name for b in basespaces])
+        self.composition = _compose_name(tensor_product_symbol, basespaces)
+        self.name = name if name is not None else self.composition
         self._spectral_sharding = spectral_sharding if len(jax.devices()) > 1 else None
         self._physical_sharding = physical_sharding if len(jax.devices()) > 1 else None
         self.global_index = global_index
@@ -1240,6 +1257,7 @@ class DirectSumTPS(TensorProductSpace):
         self.lifting = BoundaryLifting(
             basespaces, tuple(self.tpspaces), system, validate=_validate_bcs
         )
+
         self.bndvals: dict[tuple[OrthogonalSpace, ...], Array] = self.lifting(
             0.0 if self.lifting.is_transient else None
         )
@@ -1255,7 +1273,7 @@ class DirectSumTPS(TensorProductSpace):
             s: TensorProductSpace(
                 s,
                 self.system,
-                tensor_product_symbol.join([i.name for i in s]),
+                None,
                 leaf=self.leaf,
                 global_index=self.global_index,
                 _token=_tensorproduct_token,
@@ -1679,6 +1697,7 @@ class BoundaryLifting:
         parts = cast(list[dict[sp.Expr, BoundaryConditions]], splits)
         self.factors = tuple(dict.fromkeys(f for part in parts for f in part))
         zeros = [b.with_values([0] * b.num_bcs()) for b in bcs]
+
         for f in self.factors:
             spaces = (
                 basespaces  # steady data, as written
@@ -1831,7 +1850,7 @@ def _lifting_plans(
                 if has_two_inhomogeneous:
                     bco: BCGeneric = copy.deepcopy(bc_pair[(bcsindex[0] + 1) % 2])
                     bco.bcs = projected_bcs[bcsindex[0]][j]
-                    otherspace = cast(Composite, otherspace) + bco
+                    otherspace = DirectSum(cast(Composite, otherspace), bco)
                 items.append((sp.sympify(bc), otherspace))
             stack = _stack_rows if bcsindex[0] == 0 else _stack_columns
 
@@ -1846,7 +1865,7 @@ def _lifting_plans(
                 if has_two_inhomogeneous:
                     bco = copy.deepcopy(bc_pair[0 if bcind == 2 else 1])
                     bco.bcs = projected_bcs[bcind - 1][j]
-                    otherbc = cast(Composite, tensorspace[ind_other]) + bco
+                    otherbc = DirectSum(cast(Composite, tensorspace[ind_other]), bco)
 
                 newspaces = [
                     copy.deepcopy(space) for space in [otherspaces[0], otherbc]

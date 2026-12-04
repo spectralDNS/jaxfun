@@ -57,7 +57,7 @@ class Ultraspherical(Jacobi):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Ultraspherical",
+        name: str = "Q",
         fun_str: str = "C",
         lambda_: Number | float = 1,
         normalization: UltrasphericalNormalization

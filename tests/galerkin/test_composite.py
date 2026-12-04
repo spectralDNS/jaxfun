@@ -124,6 +124,18 @@ def test_direct_sum_evaluate_backward(space):
     assert u(-1) == 1.0
 
 
+def test_direct_sum_names():
+    bcs = {"left": {"D": 0}, "right": {"D": 1}}
+    V = FunctionSpace(6, Chebyshev.Chebyshev, bcs=bcs, name="V")
+    assert isinstance(V, DirectSum)
+    assert (V.name, V[0].name, V[1].name) == ("V", "V_0", "V_b")
+    assert V.composition == "V_0⊕V_b"
+    C = Composite(6, Chebyshev.Chebyshev, {"left": {"D": 0}, "right": {"D": 0}})
+    B = BCGeneric(Chebyshev.Chebyshev, bcs)
+    assert (C + B).name == "C⊕B"
+    assert DirectSum(C, B, name="W").name == "W"
+
+
 @pytest.mark.parametrize(
     "space", (Legendre.Legendre, Chebyshev.Chebyshev, ChebyshevU.ChebyshevU)
 )

@@ -26,7 +26,7 @@ class Fourier(OrthogonalSpace):
         N: Even number of modes (must satisfy N % 2 == 0).
         domain: Physical domain (defaults to [0, 2π]).
         system: Optional coordinate system.
-        name: Space name (default "Fourier").
+        name: Space name (default "F").
         fun_str: Symbol stem for basis functions (default "E").
 
     """
@@ -39,7 +39,7 @@ class Fourier(OrthogonalSpace):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "Fourier",
+        name: str = "F",
         fun_str: str = "E",
     ) -> None:
         assert N % 2 == 0, "Fourier must use an even number of modes"
@@ -327,7 +327,7 @@ class RFourier(Fourier):
             physical field -- pass the same `N` when swapping one for the other.
         domain: Physical domain (defaults to [0, 2π]).
         system: Optional coordinate system.
-        name: Space name (default "RFourier").
+        name: Space name (default "R").
         fun_str: Symbol stem for basis functions (default "E").
 
     Two consequences of storing half a spectrum are worth knowing:
@@ -364,7 +364,7 @@ class RFourier(Fourier):
         N: int,
         domain: Domain | None = None,
         system: CoordSys | None = None,
-        name: str = "RFourier",
+        name: str = "R",
         fun_str: str = "E",
         n_extra: int | None = None,
     ) -> None:

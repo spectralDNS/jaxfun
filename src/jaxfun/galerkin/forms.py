@@ -17,6 +17,7 @@ Main entry points:
   split(form_expr)         -> decompose full weak form into grouped terms
 """
 
+from collections.abc import Mapping
 from typing import Protocol, TypeGuard
 
 import sympy as sp
@@ -243,7 +244,9 @@ def unwrap_single_testfunction(
     return v
 
 
-def split(forms: sp.Expr) -> ResultDict:
+def split(
+    forms: sp.Expr, restrict: Mapping[sp.Basic, sp.Expr] | None = None
+) -> ResultDict:
     """Split a full weak form expression into linear and bilinear parts.
 
     For each additive term:
@@ -254,6 +257,10 @@ def split(forms: sp.Expr) -> ResultDict:
 
     Args:
         forms: SymPy expression representing the (expanded) weak form.
+        restrict: Optional values of coordinates, e.g. ``{eta: 1}``, put into
+            the coefficients but not into the test and trial functions. This
+            restricts the coefficients to a boundary, where the test and trial
+            functions are evaluated by the caller.
 
     Returns:
         {
@@ -288,12 +295,13 @@ def split(forms: sp.Expr) -> ResultDict:
                 if test is not None or trial is not None:
                     rest.append(arg)
                     continue
+                # Jaxc carries the JAXFunction tag too, so it goes first
+                if arg.atoms(Jaxc):
+                    jaxc.append(arg)
+                    continue
                 jaxfuns = get_jaxfunctions(arg)
                 if len(jaxfuns) > 0:
                     jfun.append(arg)
-                    continue
-                if arg.atoms(Jaxc):
-                    jaxc.append(arg)
                     continue
                 if len(arg.free_symbols) <= 1:
                     rest.append(arg)
@@ -310,7 +318,7 @@ def split(forms: sp.Expr) -> ResultDict:
                 if len(jfun) > 0:
                     d["jaxfunction"] = sp.Mul(*jfun)
                 if len(jaxc) > 0:
-                    d["coeff"] = jaxc[0]
+                    d["coeff"] = d.get("coeff", sp.S.One) * sp.Mul(*jaxc)
         if d is None:
             raise RuntimeError("Could not split form")
         return d
@@ -338,13 +346,41 @@ def split(forms: sp.Expr) -> ResultDict:
             arg = V.system.expand_metric(sp.expand(arg))
         for argi in sp.Add.make_args(arg.factor().expand()):
             basisfunctions = get_basisfunctions(argi)
-            d = _split(argi)
+            if restrict:
+                kept, coeff = _restrict_coefficients(argi, restrict)
+                if coeff.is_zero:
+                    # Kept with a zero coefficient rather than dropped, so a form
+                    # that vanishes on the boundary still has its shape.
+                    d = _split(kept)
+                    d["coeff"] = sp.S.Zero
+                else:
+                    d = _split(kept * coeff)
+            else:
+                d = _split(argi)
             if basisfunctions[1] in (None, set()):
                 result["linear"] = add_result(result["linear"], d, V.system)
             else:
                 result["bilinear"] = add_result(result["bilinear"], d, V.system)
 
     return result
+
+
+def _restrict_coefficients(
+    term: sp.Expr, restrict: Mapping[sp.Basic, sp.Expr]
+) -> tuple[sp.Expr, sp.Expr]:
+    """Split `term` into the factors kept as they are and the restricted rest.
+
+    Factors holding a test or trial function, or a JAXFunction, are kept: their
+    coordinates are arguments, not values. `restrict` is substituted into the
+    product of all other factors, which is returned second.
+    """
+    kept, coeffs = [], []
+    for f in sp.Mul.make_args(term):
+        if get_basisfunctions(f) != (None, None) or get_jaxfunctions(f):
+            kept.append(f)
+        else:
+            coeffs.append(f)
+    return sp.Mul(*kept), sp.Mul(*coeffs).xreplace(dict(restrict))
 
 
 def _nonseparable_kinds(d: InnerResultDict) -> tuple[str, ...]:

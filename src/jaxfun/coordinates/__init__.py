@@ -15,6 +15,7 @@ from jaxfun.coordinates.symbols import (
     MetricComponent as MetricComponent,
     MetricDeterminant as MetricDeterminant,
     MetricSymbol as MetricSymbol,
+    NormalComponent as NormalComponent,
     _is_dyadiclike as _is_dyadiclike,
     _is_tensorlike as _is_tensorlike,
     _is_vectorlike as _is_vectorlike,

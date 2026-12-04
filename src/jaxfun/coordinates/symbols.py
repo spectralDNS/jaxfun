@@ -247,6 +247,67 @@ class BaseScalar(AtomicExpr):
         return self.system._map_base_scalar_to_symbol[self]
 
 
+class NormalComponent(AtomicExpr):
+    """Component of the outward unit normal of a coordinate system.
+
+    The unit normal ``CoordSys.unit_normal`` is written as ``n_j b^j`` with these
+    components n_j, because the normal depends on which boundary it is taken on:
+    on the boundary q^i = const it is ``+-b^i/|b^i|``. They are placeholders that
+    a boundary integral, ``inner(..., boundary=...)``, replaces by the
+    components on each boundary, and have no value anywhere else.
+
+    Args:
+        index: Component index j.
+        system: The coordinate system the normal belongs to.
+
+    Attributes:
+        _id: Tuple (index, system) for hashing / equality.
+        _system: Reference back to the CoordSys.
+    """
+
+    _id: tuple[int, CoordSys]
+    _system: CoordSys
+
+    def __new__(cls, index: int, system: CoordSys) -> Self:
+        index = _sympify(index)
+        system = _sympify(system)
+        obj = super().__new__(cls, index, system)
+        obj._id = (index, system)
+        obj._system = system
+        return obj
+
+    is_commutative = True
+    is_symbol = True
+    is_Symbol = True
+    is_real = True
+
+    @property
+    def free_symbols(self) -> set[Basic]:
+        return {self}
+
+    @property
+    def index(self) -> int:
+        return int(self._id[0])
+
+    @property
+    def system(self) -> CoordSys:
+        return self._system
+
+    precedence = PRECEDENCE["Atom"]
+
+    def _sympystr(self, printer: Any) -> str:
+        return f"n_{self._system._variable_names[self.index]}"
+
+    def _latex(self, printer: Any = None) -> str:
+        return f"n_{{{latex_symbol(self._system._variable_names[self.index])}}}"
+
+    def _pretty(self, printer: Any = None) -> prettyForm:
+        return prettyForm(self._sympystr(printer))
+
+    def doit(self, **hints: Any) -> NormalComponent:
+        return self
+
+
 class MetricSymbol(sp.Function):
     """A metric quantity of a coordinate system, kept as a symbol.
 

@@ -31,6 +31,7 @@ from jaxfun.coordinates.symbols import (
     MetricComponent,
     MetricDeterminant,
     MetricSymbol,
+    NormalComponent,
     _is_dyadiclike,
     _is_vectorlike,
     latex_symbol,
@@ -137,6 +138,7 @@ class CoordSys(Basic):
     _d_metric: dict[tuple[tuple[int, int] | None, int], Expr]
     _dbase: dict[tuple[BaseVector, int], VectorLike]
     _map_base_scalar_to_index: dict[BaseScalar, int]
+    _unit_normal: VectorLike | None
 
     if TYPE_CHECKING:
         # Cartesian coordinates and base vectors, named by jaxfun
@@ -272,6 +274,7 @@ class CoordSys(Basic):
         obj._g_sym = obj._adj = None
         obj._dbase = {}
         obj._d_metric = {}
+        obj._unit_normal = None
         obj._symbolic_metric = symbolic_metric and not is_cartesian
         obj._g_symbol = None
         if obj._symbolic_metric:
@@ -455,6 +458,88 @@ class CoordSys(Basic):
     ) -> np.ndarray[Any, np.dtype[np.object_]]:
         """Return the rows of `a`, holding Cartesian components, as vectors."""
         return a @ np.array(self.get_cartesian_basis_vectors())[: a.shape[1]]
+
+    # Not named `normal`: sp.simplify calls `w.normal()` on every node of a tree,
+    # and a base scalar holds its CoordSys as an argument.
+    @property
+    def unit_normal(self) -> VectorLike:
+        """Return the outward unit normal, for use in boundary integrals.
+
+        The normal depends on the boundary: on q^i = const it is
+        ``+-b^i / |b^i|``, with + on the end where q^i is largest. It is
+        therefore returned as ``n_j b^j`` with placeholder components n_j, which
+        ``inner(..., boundary=...)`` replaces on each boundary it integrates
+        over. Outside a boundary integral the normal has no value.
+
+        Example:
+            >>> b = inner(v, Dot(Grad(ue), C.unit_normal), boundary="all")
+        """
+        if self._unit_normal is None:
+            terms = [
+                NormalComponent(j, self) * bj
+                for j, bj in enumerate(self.contravariant_base_vectors())
+            ]
+            self._unit_normal = cast(VectorLike, VectorAdd(*terms))
+        return self._unit_normal
+
+    def boundary_normal(self, axis: int, side: Literal["left", "right"]) -> VectorLike:
+        """Return the outward unit normal on the boundary where q^axis is at an end.
+
+            n = +-b^i / sqrt(g^ii),   i = axis
+
+        with - on the "left" end, where q^i is smallest, and + on the "right" end.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+            side: "left" or "right" end of that coordinate.
+
+        Returns:
+            The normal vector, in the contravariant basis.
+        """
+        sign = _side_sign(side)
+        gii = self.get_contravariant_metric_tensor()[axis, axis]
+        return sign / sp.sqrt(gii) * self.contravariant_base_vectors()[axis]
+
+    def boundary_measure(self, axis: int) -> Expr:
+        """Return the surface element of the boundary where q^axis is constant.
+
+        The boundary q^i = const has the metric of the remaining coordinates,
+        with determinant adj(g_ij)_ii = g g^ii, so its surface (or line)
+        element is sqrt(g g^ii) times the product of the remaining dq^j. In
+        one dimension the boundary is a point and this is 1.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+
+        Returns:
+            sqrt(adj(g_ij)_ii), in the symbols g_ij for a system created with
+            ``symbolic_metric=True``.
+        """
+        if self.dims == 1:
+            return sp.S.One
+        adj = self._metric_adjugate()[axis, axis]
+        if self._symbolic_metric:
+            return sp.sqrt(adj)
+        return self.simplify(self.refine(sp.sqrt(adj)))
+
+    def normal_components(
+        self, axis: int, side: Literal["left", "right"]
+    ) -> dict[NormalComponent, Expr]:
+        """Return the components of `normal` on a boundary, as a substitution.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+            side: "left" or "right" end of that coordinate.
+
+        Returns:
+            ``{n_j: +-delta_ij / sqrt(g^ii)}``, for ``expr.xreplace``.
+        """
+        sign = _side_sign(side)
+        gii = self.get_contravariant_metric_tensor()[axis, axis]
+        return {
+            NormalComponent(j, self): (sign / sp.sqrt(gii) if j == axis else sp.S.Zero)
+            for j in range(self.dims)
+        }
 
     @property
     def is_orthogonal(self) -> bool:
@@ -1056,6 +1141,13 @@ class SubCoordSys:
 
     def base_time(self) -> BaseTime:
         return self._parent.base_time()
+
+
+def _side_sign(side: str) -> int:
+    """Return the sign of the outward normal on the "left" or "right" end."""
+    if side not in ("left", "right"):
+        raise ValueError(f'side must be "left" or "right", not {side!r}')
+    return -1 if side == "left" else 1
 
 
 def get_CoordSys(

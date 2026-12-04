@@ -1,7 +1,7 @@
 import warnings
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
-from typing import Literal, TypeGuard, cast, overload
+from typing import Literal, NoReturn, TypeGuard, cast, overload
 
 import jax
 import jax.core
@@ -10,7 +10,7 @@ import sympy as sp
 from flax import nnx
 from jax import Array
 
-from jaxfun.coordinates import BaseTime
+from jaxfun.coordinates import BaseTime, NormalComponent
 from jaxfun.la import (
     BaseMatrix,
     BlockArray,
@@ -67,9 +67,13 @@ from .forms import (
     split_coeff,
     unwrap_single_testfunction,
 )
+from .Fourier import Fourier
+from .functionspace import FunctionSpace
+from .Legendre import Legendre
 from .orthogonal import OrthogonalSpace
 from .tensorproductspace import (
     DirectSumTPS,
+    TensorProduct,
     TensorProductSpace,
 )
 
@@ -78,6 +82,11 @@ type _BilinearFactor = tuple[Array, Array] | Matrix | DiaMatrix
 type _BilinearMat = tuple[_BilinearFactor, tuple[int, int]]
 type _InnerTerm = tuple[BaseMatrix | GlobalMatrix | None, GlobalArray | None]
 type _LinearFactor = Array | tuple[Array, ...]
+type _Side = Literal["left", "right"]
+type _End = tuple[int, _Side]
+# One end (axis, side), both ends of an axis, "all" ends of the non-periodic
+# axes, "left"/"right" in 1D, or a sequence of these.
+type BoundarySpec = Literal["all", "left", "right"] | int | _End | Sequence[int | _End]
 
 
 @dataclass(frozen=True)
@@ -146,11 +155,15 @@ class _InnerContext:
     # once. The cache lives and dies with the context, i.e. with one call to
     # `inner`, so it never outlives the spaces it was built from.
     matrices: dict[tuple, Matrix | DiaMatrix] = field(default_factory=dict)
+    # For a boundary integral: the axis whose end it is, and that end in the
+    # reference domain, -1 or 1. The test and trial functions along that axis
+    # are evaluated there instead of being integrated.
+    points: dict[int, float] = field(default_factory=dict)
 
 
 @overload
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -158,11 +171,12 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: Literal[InnerKind.BILINEAR, "bilinear"],
 ) -> BaseMatrix: ...
 @overload
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -170,11 +184,12 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: Literal[InnerKind.LINEAR, "linear"],
 ) -> Array | BlockArray: ...
 @overload
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -182,11 +197,12 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: Literal[InnerKind.SYSTEM, "system"],
 ) -> tuple[BaseMatrix, Array | BlockArray]: ...
 @overload
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -194,11 +210,12 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: None = None,
 ) -> GalerkinAssembledForm: ...
 @overload
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -206,10 +223,11 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: InnerKindLike,
 ) -> GalerkinAssembledForm: ...
 def inner(
-    a: sp.Expr,
+    a: sp.Expr | float,
     b: sp.Expr | None = None,
     /,
     *,
@@ -217,6 +235,7 @@ def inner(
     sparse_tol: int = 1000,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
     kind: InnerKind | str | None = None,
 ) -> GalerkinAssembledForm:
     r"""Assemble Galerkin inner products (bilinear / linear forms).
@@ -238,6 +257,14 @@ def inner(
         L(v)
     ``inner(a, b)`` is the same as ``inner(Contract(a, b))``.
 
+    Without a test function, ``inner(f)`` or ``inner(1, f)`` is the integral
+    of ``f`` over the domain, or over the boundaries named by ``boundary``,
+    returned as a scalar. ``f`` must hold a JAXFunction, whose space gives the
+    domain and the default number of quadrature points::
+
+        inner(1, uh)  # integral of uh over the domain
+        inner(1, Dot(Grad(uh), C.unit_normal), boundary=(1, "right"))  # flux
+
     Finds test / trial functions, splits expression into coefficients and
     separated coordinate factors, constructs (tensor) matrices and load
     vectors. Handles:
@@ -247,10 +274,11 @@ def inner(
       * JAXFunction (produces linear contributions)
 
     Args:
-        a: With ``b``, the first argument of the inner product. Without ``b``,
-            the integrand: a SymPy expression containing TestFunction
-            (mandatory) and optionally TrialFunction, JAXFunction, scalar
-            coordinate-dependent factors.
+        a: With ``b``, the first argument of the inner product, which may be a
+            number, as in ``inner(1, f)``. Without ``b``,
+            the integrand: a SymPy expression containing TestFunction and
+            optionally TrialFunction, JAXFunction, scalar coordinate-dependent
+            factors.
         b: Optional second argument of the inner product, of the same rank
             as ``a``.
         sparse: If True, sparsify (1D) matrix/tensor factors (DiaMatrix).
@@ -274,6 +302,15 @@ def inner(
             available for the given test/trial derivative orders. If False,
             always compute matrices via quadrature and Vandermonde matrices.
             Setting to False can be useful for testing.
+        boundary: If given, integrate over boundaries instead of the domain.
+            The boundaries of a tensor product space are the ends of its
+            non-periodic axes: ``(axis, "left")`` or ``(axis, "right")`` for
+            one end, ``axis`` for both ends, ``"all"`` for every end, or a
+            sequence of these. A 1D space has ``"left"``, ``"right"`` and
+            ``"all"``. The integrand may hold the outward unit normal
+            ``system.unit_normal``, e.g. ``inner(v, Dot(Grad(ue), C.unit_normal),
+            boundary="all")``. The result has the same form as for a domain
+            integral, so it can be added to one.
         kind: Optional expected result kind. If omitted, the assembled result
             is returned unchanged. If provided, accepts ``InnerKind`` or its
             string values (``"bilinear"``, ``"linear"``, ``"system"``) and
@@ -286,18 +323,78 @@ def inner(
           * Vector (linear only)
           * (Matrix, Vector) tuple
           * TensorMatrix / TPMatrix objects for >1D
+          * A scalar (0-d) Array, for an integrand without a test function
     """  # noqa: E501
     if kind is not None:
         kind = InnerKind.coerce(kind)
+    a = sp.sympify(a)
     expr = a if b is None else Contract(a, b)
-    context = _prepare_inner_context(expr, num_quad_points)
-    aresults, bresults = _assemble_inner_items(context, use_precomputed_matrices)
+    if get_basisfunctions(expr)[0] is None:
+        integral = _integrate(expr, num_quad_points, boundary)
+        return integral if kind is None else _validate_inner_kind(integral, kind)
+    context, aresults, bresults = _assemble_items(
+        expr, num_quad_points, use_precomputed_matrices, boundary
+    )
     result = _finalize_inner_result(
         aresults, bresults, context.test_space, context.trial_space, sparse, sparse_tol
     )
     if kind is None:
         return result
     return _validate_inner_kind(result, kind)
+
+
+def _integrate(
+    expr: sp.Expr,
+    num_quad_points: int | tuple[int | None, ...] | None,
+    boundary: BoundarySpec | None,
+) -> Array:
+    """Return the integral of an integrand without a test function."""
+    if get_basisfunctions(expr)[1] is not None:
+        raise ValueError("No TestFunction found in an integrand with a TrialFunction")
+    spaces = [jf.functionspace for jf in get_jaxfunctions(expr)]
+    if not spaces:
+        raise ValueError(
+            "An integrand without a TestFunction needs a JAXFunction, whose space "
+            "gives the domain of integration"
+        )
+    axes = [_axis_spaces(space) for space in spaces]
+    domains = [s.domain for s in axes[0]]
+    if any(
+        space.system is not spaces[0].system or [s.domain for s in a] != domains
+        for space, a in zip(spaces, axes, strict=True)
+    ):
+        raise ValueError("The JAXFunctions of an integrand must share one domain")
+
+    # The integral is the inner product with the constant test function. Its
+    # space must be unweighted, so Legendre P_0 whatever the JAXFunction's
+    # family (Chebyshev T_0 would give a weighted integral), and Fourier on a
+    # periodic axis, where its k = 0 mode comes first (Fourier needs an even
+    # number of modes). It has one quadrature point per axis, so the default
+    # comes from the JAXFunctions' spaces instead.
+    system = spaces[0].system
+    one_dim = len(domains) == 1
+    ones = [
+        FunctionSpace(
+            *((2, Fourier) if isinstance(s, Fourier) else (1, Legendre)),
+            domain=s.domain,
+            system=system if one_dim else None,
+        )
+        for s in axes[0]
+    ]
+    V = ones[0] if one_dim else TensorProduct(*ones, system=system)
+    if num_quad_points is None:
+        counts = [max(s.num_quad_points for s in column) for column in zip(*axes)]
+        num_quad_points = counts[0] if len(counts) == 1 else tuple(counts)
+    # Precomputed matrices pair a test space only with its own family
+    result = inner(
+        TestFunction(V) * expr,
+        num_quad_points=num_quad_points,
+        use_precomputed_matrices=False,
+        boundary=boundary,
+        kind="linear",
+    )
+    assert isinstance(result, Array)  # a scalar test space
+    return result[(0,) * result.ndim]
 
 
 def _validate_inner_kind(
@@ -575,6 +672,7 @@ def inner_items(
     expr: sp.Expr,
     num_quad_points: int | tuple[int | None, ...] | None = None,
     use_precomputed_matrices: bool = True,
+    boundary: BoundarySpec | None = None,
 ) -> InnerItems:
     r"""Assemble Galerkin inner products and return unsummed raw term lists.
 
@@ -582,13 +680,125 @@ def inner_items(
     and linear vector terms are returned before final summation or sparse
     conversion.
     """
-    context = _prepare_inner_context(expr, num_quad_points)
-    return _assemble_inner_items(context, use_precomputed_matrices)
+    _, aresults, bresults = _assemble_items(
+        expr, num_quad_points, use_precomputed_matrices, boundary
+    )
+    return aresults, bresults
+
+
+def _assemble_items(
+    expr: sp.Expr,
+    num_quad_points: int | tuple[int | None, ...] | None,
+    use_precomputed_matrices: bool,
+    boundary: BoundarySpec | None,
+) -> tuple[_InnerContext, list[BaseMatrix | GlobalMatrix], list[GlobalArray]]:
+    """Return the context and the raw items of a domain or boundary integral.
+
+    A boundary integral over several ends assembles each end on its own and
+    returns all their items together, to be summed as one form.
+    """
+    if boundary is None:
+        if expr.atoms(NormalComponent):
+            raise ValueError(
+                "The integrand holds the normal of a coordinate system, which is "
+                "only defined on a boundary. Pass boundary= to integrate over one."
+            )
+        context = _prepare_inner_context(expr, num_quad_points)
+        return context, *_assemble_inner_items(context, use_precomputed_matrices)
+
+    aresults: list[BaseMatrix | GlobalMatrix] = []
+    bresults: list[GlobalArray] = []
+    for end in _boundary_ends(boundary, _test_space_of(expr)):
+        context = _prepare_inner_context(expr, num_quad_points, end)
+        a, b = _assemble_inner_items(context, use_precomputed_matrices)
+        aresults.extend(a)
+        bresults.extend(b)
+    return context, aresults, bresults
+
+
+def _test_space_of(expr: sp.Expr) -> ComputationalSpaceType:
+    V, _ = get_basisfunctions(expr)
+    if V is None:
+        raise ValueError("No TestFunction found in expression")
+    V = unwrap_single_testfunction(V)
+    assert _has_testspace(V), "TestFunction has no associated function space"
+    return cast(ComputationalSpaceType, V.functionspace)
+
+
+def _axis_spaces(test_space: ComputationalSpaceType) -> list[OrthogonalSpace]:
+    """Return the 1D spaces along each axis of a test space."""
+    if isinstance(test_space, OrthogonalSpace):
+        return [test_space]
+    if isinstance(test_space, VectorTensorProductSpace):
+        test_space = next(iter(test_space))
+    if isinstance(test_space, TensorProductSpace):
+        return list(cast(Sequence[OrthogonalSpace], test_space.basespaces))
+    raise NotImplementedError(
+        f"Boundary integrals are not implemented for {type(test_space).__name__}"
+    )
+
+
+def _boundary_ends(
+    boundary: BoundarySpec, test_space: ComputationalSpaceType
+) -> list[_End]:
+    """Return the ends `boundary` names, in order and without repeats."""
+    spaces = _axis_spaces(test_space)
+    name = getattr(test_space, "name", type(test_space).__name__)
+
+    def both(axis: object) -> list[_End]:
+        if isinstance(axis, bool) or not isinstance(axis, int):
+            raise ValueError(f"A boundary axis must be an int, not {axis!r}")
+        if not 0 <= axis < len(spaces):
+            raise ValueError(f"{name} has no axis {axis}")
+        if isinstance(spaces[axis], Fourier):
+            raise ValueError(f"Axis {axis} of {name} is periodic: it has no boundary")
+        return [(axis, "left"), (axis, "right")]
+
+    def is_end(item: object) -> TypeGuard[tuple[object, object]]:
+        return isinstance(item, tuple) and len(item) == 2 and isinstance(item[1], str)
+
+    def ends(item: object) -> list[_End]:
+        if item == "all":
+            return [
+                end
+                for axis, space in enumerate(spaces)
+                if not isinstance(space, Fourier)
+                for end in both(axis)
+            ]
+        if item in ("left", "right"):
+            if len(spaces) != 1:
+                raise ValueError(
+                    f'"{item}" names an end of a 1D space; for {name} use '
+                    f'(axis, "{item}")'
+                )
+            return [(0, cast(_Side, item))]
+        if is_end(item):
+            axis, side = item
+            if side not in ("left", "right"):
+                raise ValueError(f'side must be "left" or "right", not {side!r}')
+            both(axis)
+            return [(cast(int, axis), cast(_Side, side))]
+        if isinstance(item, int):
+            return both(item)
+        raise ValueError(f"Cannot read {item!r} as a boundary")
+
+    items = (
+        list(cast(Sequence[object], boundary))
+        if isinstance(boundary, Sequence)
+        and not isinstance(boundary, str)
+        and not is_end(boundary)
+        else [boundary]
+    )
+    found = list(dict.fromkeys(end for item in items for end in ends(item)))
+    if not found:
+        raise ValueError(f"{name} has no boundary: all its axes are periodic")
+    return found
 
 
 def _prepare_inner_context(
     expr: sp.Expr,
     num_quad_points: int | tuple[int | None, ...] | None,
+    end: _End | None = None,
 ) -> _InnerContext:
     V, U = get_basisfunctions(expr)
     if V is None:
@@ -611,7 +821,21 @@ def _prepare_inner_context(
     else:
         trial_space: TrialSpaceType | None = getattr(U, "functionspace", None)
     measure = test_space.system.sg
-    allforms = split(expr * measure)
+    restrict: dict[sp.Basic, sp.Expr] | None = None
+    points: dict[int, float] = {}
+    if end is not None:
+        # On the end q^i = c of axis i: the normal of that end, the surface
+        # element, the coefficients at q^i = c, and the test and trial functions
+        # along axis i evaluated at the end of the reference domain.
+        axis, side = end
+        system = test_space.system
+        expr = expr.xreplace(system.normal_components(axis, side))
+        measure = system.boundary_measure(axis)
+        domain = _axis_spaces(test_space)[axis].domain
+        bound = domain.lower if side == "left" else domain.upper
+        restrict = {system.base_scalars()[axis]: sp.sympify(bound)}
+        points = {axis: -1.0 if side == "left" else 1.0}
+    allforms = split(expr * measure, restrict)
     a_forms = allforms["bilinear"]
     b_forms = allforms["linear"]
 
@@ -626,6 +850,7 @@ def _prepare_inner_context(
         b_forms=b_forms,
         num_quad_points=num_quad_points,
         all_linear=all_linear,
+        points=points,
     )
 
 
@@ -706,6 +931,11 @@ def _quad_points_for_space(
     return num_quad_points[space.system.base_scalars()[0]._id[0]]
 
 
+def _point_for_space(points: dict[int, float], space: OrthogonalSpace) -> float | None:
+    """Return the end at which a boundary integral evaluates `space`, if any."""
+    return points.get(int(space.system.base_scalars()[0]._id[0]))
+
+
 def _assemble_bilinear_factor(
     ai: sp.Expr,
     scale: float | complex,
@@ -713,6 +943,7 @@ def _assemble_bilinear_factor(
     num_quad_points: _NumQuadPoints,
     use_precomputed_matrices: bool,
     cache: dict[tuple, Matrix | DiaMatrix],
+    points: dict[int, float],
 ) -> tuple[_BilinearFactor, tuple[int, int], OrthogonalSpace]:
     v, u = get_basisfunctions(ai)
     assert v is not None and u is not None, (
@@ -734,17 +965,22 @@ def _assemble_bilinear_factor(
     assert _has_globalindex(u)
 
     N = _quad_points_for_space(num_quad_points, vf)
+    point = _point_for_space(points, vf)
     indices = (v.global_index, u.global_index)
     if is_multivar:
-        z = inner_bilinear(ai, vf, uf, scale, True, N, use_precomputed_matrices)
+        z = inner_bilinear(
+            ai, vf, uf, scale, True, N, use_precomputed_matrices, point=point
+        )
         return z, indices, uf
 
     # The matrix is linear in the scalar coefficient, so the cache holds it
     # unscaled and the coefficient is applied on the way out.
-    key = (ai, vf, uf, N, use_precomputed_matrices)
+    key = (ai, vf, uf, N, use_precomputed_matrices, point)
     z = cache.get(key)
     if z is None:
-        z = inner_bilinear(ai, vf, uf, 1, False, N, use_precomputed_matrices)
+        z = inner_bilinear(
+            ai, vf, uf, 1, False, N, use_precomputed_matrices, point=point
+        )
         assert isinstance(z, Matrix | DiaMatrix)
         cache[key] = z
     return (z if scale == 1 else z * scale), indices, uf
@@ -762,6 +998,8 @@ def _assemble_bilinear_form(
     trial: list[OrthogonalSpace] = []
     has_bcs = False
 
+    if context.points and ("multivar" in a0 or "jaxfunction" in a0):
+        _refuse_nonseparable_boundary(a0)
     for ai in _form_factors(a0):
         is_multivar = "multivar" in a0 or "jaxfunction" in a0
         z, global_indices, uf = _assemble_bilinear_factor(
@@ -771,6 +1009,7 @@ def _assemble_bilinear_form(
             context.num_quad_points,
             use_precomputed_matrices,
             context.matrices,
+            context.points,
         )
         trial.append(uf)
         if isinstance(uf, BCGeneric):
@@ -885,8 +1124,10 @@ def _assemble_multivar_bilinear_form(
     else:
         if "linear" in coeffs:
             sign = _linear_sign(context.all_linear)
-            res = sign * jnp.einsum(
-                "ikjl,kl->ij", Am, coeffs["linear"]["jaxcoeff"].array
+            res = (
+                sign
+                * coeffs["linear"].get("scale", 1)
+                * jnp.einsum("ikjl,kl->ij", Am, coeffs["linear"]["jaxcoeff"].array)
             )
             bresult = GlobalArray(gi[0][0], res)
 
@@ -957,11 +1198,24 @@ def _linear_form_scale(
     return scale
 
 
+def _refuse_nonseparable_boundary(form: InnerResultDict) -> NoReturn:
+    raise NotImplementedError(
+        "Boundary integrals need coefficients that separate on the boundary and "
+        "terms linear in any JAXFunction; this term is not, with "
+        f"{', '.join(_nonseparable_keys(form))}."
+    )
+
+
+def _nonseparable_keys(form: InnerResultDict) -> list[str]:
+    return [key for key in ("multivar", "jaxfunction") if key in form]
+
+
 def _assemble_linear_factor(
     bi: sp.Expr,
     scale: float | complex,
     is_multivar: bool,
     num_quad_points: _NumQuadPoints,
+    points: dict[int, float],
 ) -> tuple[Array | tuple[Array, ...], int]:
     v, _ = get_basisfunctions(bi)
     assert v is not None, "Test function required in linear form"
@@ -970,7 +1224,8 @@ def _assemble_linear_factor(
     assert isinstance(vf, OrthogonalSpace)
     assert _has_globalindex(v)
     quads = _quad_points_for_space(num_quad_points, vf)
-    z = inner_linear(bi, vf, scale, is_multivar, quads)
+    point = _point_for_space(points, vf)
+    z = inner_linear(bi, vf, scale, is_multivar, quads, point=point)
     return z, v.global_index
 
 
@@ -981,10 +1236,14 @@ def _assemble_linear_form(
     bs: list[_LinearFactor] = []
     global_index = 0
     is_multivar = "multivar" in b0 or "jaxfunction" in b0
+    if context.points and is_multivar:
+        _refuse_nonseparable_boundary(b0)
     quads = context.num_quad_points
 
     for bi in _form_factors(b0):
-        z, global_index = _assemble_linear_factor(bi, scale, is_multivar, quads)
+        z, global_index = _assemble_linear_factor(
+            bi, scale, is_multivar, quads, context.points
+        )
         scale = 1
         bs.append(z)
 
@@ -1213,6 +1472,7 @@ def inner_bilinear(
     multivar: Literal[False],
     num_quad_points: int,
     use_precomputed_matrices: bool,
+    point: float | None = None,
 ) -> Matrix | DiaMatrix: ...
 @overload
 def inner_bilinear(
@@ -1223,6 +1483,7 @@ def inner_bilinear(
     multivar: Literal[True],
     num_quad_points: int,
     use_precomputed_matrices: bool,
+    point: float | None = None,
 ) -> tuple[Array, Array]: ...
 def inner_bilinear(
     ai: sp.Expr,
@@ -1232,6 +1493,7 @@ def inner_bilinear(
     multivar: bool,
     num_quad_points: int,
     use_precomputed_matrices: bool,
+    point: float | None = None,
 ) -> Matrix | DiaMatrix | tuple[Array, Array]:
     """Assemble single bilinear form contribution term.
 
@@ -1246,14 +1508,15 @@ def inner_bilinear(
         sc: Scalar bilinear coefficient (after linear split).
         multivar: True if coefficient not separable (handled upstream).
         num_quad_points: Number of quadrature points.
+        point: For a boundary integral, the end of the reference domain, -1 or
+            1, at which the factor is evaluated instead of integrated.
     Returns:
         Matrix/DiaMatrix, or (Pi, Pj) tuple for multivar separation.
     """
     vo = v.orthogonal
     uo = u.orthogonal
     N = num_quad_points
-    xj, wj = vo.quad_points_and_weights(N=N)
-    df = float(vo.domain_factor)
+    xj, wj, df = _quadrature(vo, N, point)
     i, j = 0, 0
     scale = jnp.array([sc])
     poly_scale: int = 0
@@ -1278,6 +1541,7 @@ def inner_bilinear(
 
         jaxfunction = get_jaxfunctions(aii)
         if len(jaxfunction) >= 1:
+            _refuse_jaxfunction_at(point)
             scale *= evaluate_jaxfunction_expr_quad(aii, N=N, space=vo)
             continue
 
@@ -1295,7 +1559,7 @@ def inner_bilinear(
             scale *= float(aii)  # ty:ignore[invalid-argument-type]
 
     z: DiaMatrix | Matrix | None = None
-    if len(scale) == 1 and use_precomputed_matrices and not multivar:
+    if len(scale) == 1 and use_precomputed_matrices and not multivar and point is None:
         if isinstance(v, Composite):
             z = v.matrices(i, (u, j), q=poly_scale, scale=scale.item())
             if z is not None:
@@ -1329,12 +1593,36 @@ def inner_bilinear(
     return z
 
 
+def _quadrature(
+    vo: OrthogonalSpace, N: int, point: float | None
+) -> tuple[Array, Array, float]:
+    """Return quadrature points, weights and domain factor for one axis.
+
+    At a boundary the axis has a single point, the end, with weight df. The
+    weights get df**(derivative count - 1) for the physical domain, so the end
+    gets df**(derivative count): the value of the physical derivative there.
+    """
+    df = float(vo.domain_factor)
+    if point is None:
+        xj, wj = vo.quad_points_and_weights(N=N)
+        return xj, wj, df
+    return jnp.array([point]), jnp.array([df]), df
+
+
+def _refuse_jaxfunction_at(point: float | None) -> None:
+    if point is not None:
+        raise NotImplementedError(
+            "A JAXFunction in a boundary integral is not supported yet"
+        )
+
+
 def inner_linear(
     bi: sp.Expr,
     v: OrthogonalSpace,
     sc: float | complex,
     multivar: bool,
     num_quad_points: int,
+    point: float | None = None,
 ) -> Array | tuple[Array]:
     """Assemble single linear form contribution.
 
@@ -1346,14 +1634,15 @@ def inner_linear(
         multivar: True if non-separable scaling (return tuple form).
         num_quad_points: Number of quadrature points to use
             (de-aliasing for nonlinear / non-constant coeffs).
+        point: For a boundary integral, the end of the reference domain, -1 or
+            1, at which the factor is evaluated instead of integrated.
 
     Returns:
         Vector (1D), tuple (Pi,) for multivar, or projected result.
     """
     vo = v.orthogonal
     N = num_quad_points
-    xj, wj = vo.quad_points_and_weights(N=N)
-    df = float(vo.domain_factor)
+    xj, wj, df = _quadrature(vo, N, point)
     i = 0
     uj = jnp.array([sc])  # incorporate scalar coefficient into first vector
 
@@ -1376,6 +1665,7 @@ def inner_linear(
 
             jaxfunction = get_jaxfunctions(bii)
             if len(jaxfunction) >= 1:
+                _refuse_jaxfunction_at(point)
                 uj *= evaluate_jaxfunction_expr_quad(bii, N=N, space=vo)
                 continue
             # bii contains coordinates in the domain of v, e.g., (r, theta) for polar

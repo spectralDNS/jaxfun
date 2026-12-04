@@ -858,9 +858,9 @@ def test_inner_assembles_each_shared_factor_once(
     original = inner_module.inner_bilinear
     calls: list[sp.Expr] = []
 
-    def counting(*args):
+    def counting(*args, **kwargs):
         calls.append(args[0])
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(inner_module, "inner_bilinear", counting)
     V = Legendre(5)
@@ -874,6 +874,19 @@ def test_inner_assembles_each_shared_factor_once(
     terms = [inner(3 * v * u, kind="bilinear"), inner(2 * s * v * u, kind="bilinear")]
     expected = sum(cast(TPMatrix, t).todense() for t in terms)
     assert jnp.allclose(A.todense(), expected, atol=ulp(100))
+
+
+def test_linear_jaxfunction_with_nonseparable_coefficient() -> None:
+    """A JAXFunction term whose coefficient does not separate is the matrix of
+    the same term with a trial function, applied to the coefficients."""
+    T = TensorProduct(Legendre(4), Legendre(4))
+    x, y = T.system.base_scalars()
+    c = jnp.arange(1.0, 17.0).reshape(4, 4) / 16
+    v, u = TestFunction(T), TrialFunction(T)
+    b = inner(3 * v * JAXFunction(c, T) / (2 + x * y), kind="linear")
+    A = inner(3 * v * u / (2 + x * y), kind="bilinear")
+    assert isinstance(b, Array)
+    assert jnp.allclose(b, (A.todense() @ c.ravel()).reshape(4, 4), atol=ulp(100))
 
 
 def test_inner_symbolic_metric_matches_explicit() -> None:

@@ -11,6 +11,7 @@ from jaxfun.coordinates.symbols import (
     BaseScalar as BaseScalar,
     BaseTime as BaseTime,
     BaseVector as BaseVector,
+    CartesianScalar as CartesianScalar,
     ContravariantBaseVector as ContravariantBaseVector,
     MetricComponent as MetricComponent,
     MetricDeterminant as MetricDeterminant,

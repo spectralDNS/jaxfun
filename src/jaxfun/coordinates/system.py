@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from itertools import product
-from types import MethodType
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import numpy as np
@@ -27,6 +26,7 @@ from jaxfun.coordinates.symbols import (
     BaseScalar,
     BaseTime,
     BaseVector,
+    CartesianScalar,
     ContravariantBaseVector,
     MetricComponent,
     MetricDeterminant,
@@ -119,7 +119,7 @@ class CoordSys(Basic):
     _cartesian_xyz: Tuple
     _map_base_scalar_to_symbol: dict[BaseScalar, Symbol]
     _map_symbol_to_base_scalar: dict[Symbol, BaseScalar]
-    _map_xyz_to_base_scalar: dict[Symbol, BaseScalar]
+    _map_xyz_to_base_scalar: dict[BaseScalar, Expr]
     _transformation: Lambda
     _measure: Callable[..., Any]
     _assumptions: AssumptionKeys | bool
@@ -236,8 +236,12 @@ class CoordSys(Basic):
         ]
         obj._base_scalars = Tuple(*base_scalars)
         obj._psi = psi
+        # A curvilinear system owns its Cartesian coordinates, so that x of one
+        # system never equals, and is never swapped for, x of another
         obj._cartesian_xyz = (
-            obj._base_scalars if parent is None else parent._cartesian_xyz
+            obj._base_scalars
+            if parent is None or is_cartesian
+            else Tuple(*[CartesianScalar(i, obj) for i in range(len(position_vector))])
         )
         bs_to_symb: dict[BaseScalar, Symbol] = dict(
             zip(base_scalars, cast(tuple[Symbol, ...], psi))
@@ -249,14 +253,6 @@ class CoordSys(Basic):
         position_vector = position_vector.xreplace(obj._map_symbol_to_base_scalar)
         assert isinstance(position_vector, Tuple)
         obj._map_xyz_to_base_scalar = dict(zip(obj._cartesian_xyz, position_vector))
-
-        # Add doit to Cartesian coordinates, such that x, y, z are evaluated in
-        # computational space as x(psi), y(psi), z(psi)
-        if not is_cartesian:
-            for s in obj._cartesian_xyz:
-                s.doit = MethodType(
-                    lambda self, **hints: obj._map_xyz_to_base_scalar[self], s
-                )
 
         obj._base_dyadics = Tuple(*[a | b for a, b in product(v, repeat=2)])
         obj._position_vector = position_vector
@@ -290,6 +286,14 @@ class CoordSys(Basic):
             setattr(obj, obj._contravariant_vector_names[i], vt[i])
 
         return obj
+
+    def _xreplace(self, rule: dict) -> tuple[Basic, bool]:
+        # Every BaseScalar has its system in args, so a SymPy rewrite such as
+        # signsimp (via atoms and xreplace) would otherwise reach into the
+        # transformation, e.g. 7 - eta -> -(eta - 7), and rebuild the system as
+        # a new one that is not equal to this one. Its base scalars would then
+        # be foreign: x.diff(x) = 0.
+        return (rule[self], True) if self in rule else (self, False)
 
     def __deepcopy__(self, memo: dict) -> Self:
         memo[id(self)] = self
@@ -669,12 +673,9 @@ class CoordSys(Basic):
         Cartesian coordinates in the components are written in the coordinates
         of this system, and the components are simplified (see `change_basis`).
         """
-        from jaxfun.operators import express
-
         if self.is_cartesian:
             return v
-        out = self.change_basis(v.doit(), self.base_vectors(), simplify=True)
-        return express(out, self)
+        return self.change_basis(v.doit(), self.base_vectors(), simplify=True)
 
     def expr_base_scalar_to_psi[T: sp.Basic](self, v: T) -> T:
         return sp.sympify(v).xreplace(self._map_base_scalar_to_symbol)

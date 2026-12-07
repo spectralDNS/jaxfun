@@ -833,6 +833,20 @@ def test_project_and_forward_refuse_a_boundary_lifting(dims: int) -> None:
         V.forward(jnp.zeros(V.num_quad_points))
 
 
+def test_project_in_cartesian_coordinates_of_a_curvilinear_system() -> None:
+    theta, r = sp.symbols("theta r", real=True, positive=True)
+    P = get_CoordSys("P", sp.Lambda((theta, r), (r * sp.cos(theta), r * sp.sin(theta))))
+    T = TensorProduct(
+        FunctionSpace(6, Legendre, domain=(0, sp.pi / 2)),
+        FunctionSpace(6, Legendre, domain=(1, 2)),
+        system=P,
+    )
+    x, y = P.position_vector()
+    got = project(P.x**2 * P.y, T)
+    assert jnp.allclose(got, project(x**2 * y, T), atol=ulp(100))
+    assert jnp.allclose(cast(Array, JAXFunction(P.x**2 * P.y, T).array), got)
+
+
 def test_inner_merges_terms_that_share_factors():
     D = FunctionSpace(8, Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}})
     T = TensorProduct(D, D)

@@ -72,19 +72,21 @@ C = get_CoordSys(
 xi, eta = C.base_scalars()
 ue = sp.sin(xi + sp.Rational(1, 2)) * sp.exp(sp.Rational(7, 10) * eta) + xi * eta**2
 
-M = 20
+M = 24
 bcsx = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
 D0 = FunctionSpace(M, Legendre, bcsx, name="D0", fun_str="phi")
 D1 = FunctionSpace(M, Legendre, name="D1", fun_str="psi")  # no condition
-T = TensorProduct(D0, D1, system=C, name="T")
+P1 = D1.get_testspace("GR")  # basis recombination, but still span(D1) = span(P1)
+T = TensorProduct(D0, P1, system=C, name="T")
 
 v = TestFunction(T, name="v")
 u = TrialFunction(T, name="u")
 
+w = v * C.sg**2
 # (grad(u), grad(v)) - (f, v) with f = -div(grad(ue))
-A, b = inner(Dot(Grad(u), Grad(v)) + v * Div(Grad(ue)), kind="system")
+A, b = inner(Dot(Grad(u), Grad(w)) + w * Div(Grad(ue)), sparse=True, kind="system")
 # int_{eta=-1,1} h v ds with h = grad(ue).n
-bn = inner(v, Dot(Grad(ue), C.unit_normal), boundary=1, kind="linear")
+bn = inner(w, Dot(Grad(ue), C.unit_normal), boundary=1, kind="linear")
 assert isinstance(b, Array) and isinstance(bn, Array)  # one field
 
 uh = A.solve(b + bn)

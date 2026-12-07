@@ -1882,7 +1882,8 @@ def project(
     """Project expression onto (possibly tensor) space V.
 
     Args:
-        ue: SymPy expression.
+        ue: SymPy expression, in the base scalars or the Cartesian coordinates
+            (``C.x``, ``C.y``, ...) of the coordinate system of V.
         V: Function space without inhomogeneous boundary conditions. For a
             space with them, project onto `V.get_orthogonal()` and use
             `V.from_orthogonal`.
@@ -1929,7 +1930,7 @@ def project(
         s = V.system.base_scalars()
         if V.rank == RankTag.SCALAR:
             assert isinstance(ue, sp.Expr)
-            uj = lambdify(s, ue)(*V.mesh())
+            uj = lambdify(s, ue.doit())(*V.mesh())
             uj = jnp.broadcast_to(uj, V.num_quad_points)
         else:
             # The coefficients are the contravariant components u^i = u·b^i

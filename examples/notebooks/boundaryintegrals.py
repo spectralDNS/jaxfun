@@ -101,29 +101,15 @@ def _(FunctionSpace, JAXFunction, Legendre, TensorProduct, inner, project, sp):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    ## The outward unit normal and the surface element
+    ## A curvilinear example domain
 
-    The outward unit normal $\mathbf{n}$ is different on every boundary. Jaxfun therefore provides it as a placeholder `C.unit_normal` for a coordinate system `C`, written as $\mathbf{n} = n_i \mathbf{b}^i$ with unknown components $n_i$. A boundary integral replaces the components on each end it integrates over. The contravariant basis vector $\mathbf{b}^i$ is normal to the coordinate surfaces $q^i = \text{const}$ (see the notebook on curvilinear coordinates), so on the ends of axis $i$
-
-    $$
-    \mathbf{n} = \pm \frac{\mathbf{b}^i}{|\mathbf{b}^i|} = \pm \frac{\mathbf{b}^i}{\sqrt{g^{ii}}},
-    $$
-
-    with $+$ on the right end and no summation over $i$. The surface element on the same end is
-
-    $$
-    dS = \sqrt{g} \sqrt{g^{ii}} \prod_{j \ne i} dq^j,
-    $$
-
-    which in 2D is the arc length $dS = |\mathbf{b}_{\xi}| \, d\xi$ along an edge $\eta = \text{const}$, and in 1D a point evaluation. In Cartesian coordinates these are the familiar $\mathbf{n} = \pm \mathbf{i}$ and $dS = dy$ on the ends $x = \text{const}$. The explicit normal and the factor of the surface element are available as `C.boundary_normal(axis, side)` and `C.boundary_measure(axis)`. `C.unit_normal` has no value outside a boundary integral, and `inner` refuses an integrand that holds it without `boundary`.
-
-    As an example we use the quadrilateral with corners $(0, 0)$, $(4, 0)$, $(3, 2)$ and $(0, 3)$, mapped from the reference square $(\xi, \eta) \in [-1, 1]^2$ by the bilinear map
+    Most of the examples below use the quadrilateral with corners $(0, 0)$, $(4, 0)$, $(3, 2)$ and $(0, 3)$, mapped from the reference square $(\xi, \eta) \in [-1, 1]^2$ by the bilinear map
 
     $$
     \mathbf{r}(\xi, \eta) = \sum_{k=0}^{3} \phi_k(\xi, \eta) \mathbf{r}_k,
     $$
 
-    where $\mathbf{r}_k$ are the corners and $\phi_0 = (1-\xi)(1-\eta)/4$, $\phi_1 = (1+\xi)(1-\eta)/4$, $\phi_2 = (1+\xi)(1+\eta)/4$ and $\phi_3 = (1-\xi)(1+\eta)/4$. The coordinate system keeps the metric as symbols ($g_{ij}$ and $g$), which is easier to read.
+    where $\mathbf{r}_k$ are the corners and $\phi_0 = (1-\xi)(1-\eta)/4$, $\phi_1 = (1+\xi)(1-\eta)/4$, $\phi_2 = (1+\xi)(1+\eta)/4$ and $\phi_3 = (1-\xi)(1+\eta)/4$. The ends of axis 0 are the edges $\xi = \pm 1$, and those of axis 1 the edges $\eta = \pm 1$. The figure below shows how the map takes each edge of the square, and the lines of constant $\xi$ and $\eta$, into the quadrilateral. The coordinate system keeps the metric as symbols ($g_{ij}$ and $g$), which is easier to read.
     """)
     return
 
@@ -153,9 +139,85 @@ def _(get_CoordSys, sp):
 
 
 @app.cell(hide_code=True)
+def _(C, corners, eta, jnp, lambdify, plt, xi):
+    def plot_mapping():
+        fig, (ref, arrow, phys) = plt.subplots(
+            1, 3, figsize=(9, 3.6), width_ratios=(1, 0.45, 1.3)
+        )
+        s = jnp.linspace(-1, 1, 101)
+
+        def line(axis, c):
+            end = jnp.full_like(s, c)
+            q = (end, s) if axis == 0 else (s, end)
+            x, y = (lambdify((xi, eta), r)(*q) for r in C.rv)
+            return q, (jnp.broadcast_to(x, s.shape), jnp.broadcast_to(y, s.shape))
+
+        for axis in (0, 1):
+            for c in jnp.linspace(-0.75, 0.75, 7):
+                q, r = line(axis, c)
+                ref.plot(*q, color="0.8", linewidth=0.8)
+                phys.plot(*r, color="0.8", linewidth=0.8)
+        edges = [
+            (0, -1.0, r"$\xi = -1$", "C0"),
+            (0, 1.0, r"$\xi = 1$", "C1"),
+            (1, -1.0, r"$\eta = -1$", "C2"),
+            (1, 1.0, r"$\eta = 1$", "C3"),
+        ]
+        for axis, c, label, color in edges:
+            q, r = line(axis, c)
+            ref.plot(*q, color=color, linewidth=3, label=label)
+            phys.plot(*r, color=color, linewidth=3)
+        for k, (cx, cy) in enumerate(corners):
+            phys.annotate(
+                rf"$\mathbf{{r}}_{k}$",
+                (cx, cy),
+                xytext=(-14 if cx == 0 else 6, -14 if cy == 0 else 6),
+                textcoords="offset points",
+            )
+        ref.legend(loc="center", fontsize=9)
+        ref.set(xlim=(-1.3, 1.3), ylim=(-1.3, 1.3), xlabel=r"$\xi$", ylabel=r"$\eta$")
+        ref.set_title("Reference domain")
+        phys.set(xlim=(-0.6, 4.6), ylim=(-0.6, 3.6), xlabel="$x$", ylabel="$y$")
+        phys.set_title("Physical domain")
+        for ax in (ref, phys):
+            ax.set_aspect("equal")
+        arrow.axis("off")
+        arrow.annotate(
+            "", xy=(0.75, 0.5), xytext=(0.05, 0.5), arrowprops={"arrowstyle": "->"}
+        )
+        arrow.text(0.4, 0.56, r"$\mathbf{r}(\xi, \eta)$", ha="center")
+        return fig
+
+    plot_mapping()
+    return
+
+
+@app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    The unit normal, the normal on the edge $\eta = 1$, and the factor $dS/d\xi$ of the surface element on the edges $\eta = \pm 1$. In 2D $g^{\eta\eta} = g_{\xi\xi}/g$, where $g_{\xi\xi}$ is written $g_{00}$.
+    ## The outward unit normal and the surface element
+
+    The outward unit normal $\mathbf{n}$ is different on every boundary. Jaxfun therefore provides it as a placeholder `C.unit_normal` for a coordinate system `C`, written as $\mathbf{n} = n_i \mathbf{b}^i$ with unknown components $n_i$. A boundary integral replaces the components on each end it integrates over. The contravariant basis vector $\mathbf{b}^i$ is normal to the coordinate surfaces $X^i = \text{const}$ (see the notebook on curvilinear coordinates), so on the ends of axis $i$
+
+    $$
+    \mathbf{n} = \pm \frac{\mathbf{b}^i}{|\mathbf{b}^i|} = \pm \frac{\mathbf{b}^i}{\sqrt{g^{ii}}},
+    $$
+
+    with $+$ on the right end and no summation over $i$. The surface element on the same end is
+
+    $$
+    dS = \sqrt{g} \sqrt{g^{ii}} \prod_{j \ne i} dX^j.
+    $$
+
+    On the edges $\eta = \pm 1$ of the quadrilateral, where $(X^0, X^1) = (\xi, \eta)$, this is the arc length
+
+    $$
+    dS = \sqrt{g} \sqrt{g^{\eta\eta}} \, d\xi = \sqrt{g_{\xi\xi}} \, d\xi = |\mathbf{b}_{\xi}| \, d\xi,
+    $$
+
+    since $g^{\eta\eta} = g_{\xi\xi}/g$ in 2D. In 1D the surface element is a point evaluation, and in Cartesian coordinates $\mathbf{n}$ and $dS$ are the familiar $\mathbf{n} = \pm \mathbf{i}$ and $dS = dy$ on the ends $x = \text{const}$. The explicit normal and the factor of the surface element are available as `C.boundary_normal(axis, side)` and `C.boundary_measure(axis)`. `C.unit_normal` has no value outside a boundary integral, and `inner` refuses an integrand that holds it without `boundary`.
+
+    Below are the unit normal of the quadrilateral, the normal on the edge $\eta = 1$, and the factor $dS/d\xi = \sqrt{g_{\xi\xi}}$ on the edges $\eta = \pm 1$, where $g_{\xi\xi}$ is printed as $g_{00}$.
     """)
     return
 
@@ -229,12 +291,11 @@ def _(
     JAXFunction,
     TensorProduct,
     inner,
-    project,
 ):
     D = FunctionSpace(8, Chebyshev.Chebyshev)
     Q = TensorProduct(D, D, system=C, name="Q")
-    x, y = C.rv
-    u = JAXFunction(project(x**2 + y**2, Q), Q, name="u")
+    x, y = C.position_vector()
+    u = JAXFunction(x**2 + y**2, Q, name="u")
 
     print("domain:  ", inner(1, Div(Grad(u))))
     print("boundary:", inner(1, Dot(Grad(u), C.unit_normal), boundary="all"))
@@ -322,7 +383,13 @@ def _(mo):
     \nabla u \cdot \mathbf{n} = \pm \frac{g^{\eta \xi} \partial_\xi u + g^{\eta \eta} \partial_\eta u}{\sqrt{g^{\eta \eta}}}
     $$
 
-    also holds the derivative along the edge, $\partial_\xi u$. A Neumann condition `"N"` in a function space fixes $\partial_\eta u$ only, and cannot impose this. Instead, multiply the equation by a test function $v$ and integrate by parts,
+    also holds the derivative along the edge, $\partial_\xi u$. A Neumann condition `"N"` in a function space fixes $\partial_\eta u$ only, and cannot impose this. Instead, multiply the equation by a test function $v$ and integrate by parts. In several dimensions this is Green's first identity, which is the divergence theorem applied to the product rule $\nabla \cdot (v \nabla u) = v \nabla^2 u + \nabla u \cdot \nabla v$:
+
+    $$
+    \int_{\Omega} v \, \nabla^2 u \, d\Omega = \oint_{\partial\Omega} v \, \nabla u \cdot \mathbf{n} \, dS - \int_{\Omega} \nabla u \cdot \nabla v \, d\Omega.
+    $$
+
+    With $-\nabla^2 u = f$ this gives
 
     $$
     (\nabla u, \nabla v) - \oint_{\partial\Omega} v \, \nabla u \cdot \mathbf{n} \, dS = (f, v).
@@ -338,13 +405,13 @@ def _(mo):
 
     ### Separable forms
 
-    The integrals hold the surface element $\sqrt{g}$, and since $g^{ij} = \operatorname{adj}(g)_{ij} / g$, with $\operatorname{adj}(g)$ the adjugate of the metric tensor, the first one is
+    The integrals hold the surface element $\sqrt{g}$, and since $g^{ij} = \operatorname{adj}(g)_{ij} / g$, with $\operatorname{adj}(g)$ the adjugate of the metric tensor (see the notebook on curvilinear coordinates), the first one is
 
     $$
     (\nabla u, \nabla v) = \int \frac{\operatorname{adj}(g)_{ij}}{\sqrt{g}} \, \partial_i u \, \partial_j v \, d\xi \, d\eta.
     $$
 
-    For the bilinear map $g_{ij}$ is polynomial and $\sqrt{g} = (17 - 4\xi - 3\eta)/8$ is linear, but $1/\sqrt{g}$ is not a function of $\xi$ times a function of $\eta$. `inner` then returns a `TensorMatrix`, a dense operator on all the coefficients, rather than a sum of Kronecker products (`TPMatrices`). The remedy is to test with $w = g v$ instead of $v$. Then
+    For the bilinear map $g_{ij}$ is polynomial and $\sqrt{g} = (17 - 4\xi - 3\eta)/8$ is linear, but $1/\sqrt{g}$ is not a separable function (i.e., not a function of $\xi$ times a function of $\eta$). `inner` then returns a `TensorMatrix`, a dense operator on all the coefficients, rather than a sum of Kronecker products (`TPMatrices`). The remedy is to test with $w = g v$ instead of $v$. Then
 
     $$
     (\nabla u, \nabla w) = \int \operatorname{adj}(g)_{ij} \, \partial_i u \left( \sqrt{g} \, \partial_j v + 2 v \, \partial_j \sqrt{g} \right) d\xi \, d\eta,
@@ -358,7 +425,7 @@ def _(mo):
 
     The test functions $w$ differ from the trial functions, so this is a Petrov-Galerkin method. It is still consistent, since the exact solution satisfies the weak form for every $w$, and $w$ vanishes on the Dirichlet edges like $v$. In code, $w$ is `C.sg**2 * v`.
 
-    Testing with $w = g v$ amounts to integration by parts in an inner product weighted with $g$, much like the weight $1/\sqrt{1 - \xi^2}$ of a Chebyshev basis. The weight $g$ is smooth and positive up to the boundary, so the boundary integrals with $w$ exist. It is also part of $w$, so `Grad(w)` differentiates it along with $v$. The Chebyshev weight has neither property. It is infinite at the ends of each axis, so the integrals over the flux and Robin edges $\eta = \pm 1$ would not exist. And `inner` applies it in the quadrature, after `Grad` is taken, so `Dot(Grad(u), Grad(v))` would miss its derivative. That is why we use Legendre polynomials, which have no weight.
+    Testing with $w = g v$ amounts to integration by parts in an inner product weighted with $g$, much like the weight $1/\sqrt{1 - \xi^2}$ of a Chebyshev basis. The weight $g$ is smooth and positive up to the boundary, so the boundary integrals with $w$ exist. It is also part of $w$, so `Grad(w)` differentiates it along with $v$.
 
     The manufactured solution $u_e = \sin(x/2) \cos(y/3) + xy/4$ gives the data $f$, $u_D$, $k$ and $h$, with $\alpha = 2$. The bilinear boundary term also gets a contribution from the lifting of the Dirichlet data, so it is assembled with `kind="system"`, like the domain integral.
     """)
@@ -475,8 +542,8 @@ def _(mo):
     ## Summary
 
     * `inner(..., boundary=...)` integrates over the ends of the non-periodic axes: `(axis, side)`, `axis`, `"all"` or a list of these, and `"left"`, `"right"` or `"all"` in 1D.
-    * `C.unit_normal` is the outward unit normal, $\pm \mathbf{b}^i / |\mathbf{b}^i|$ on the ends of axis $i$, and the surface element is $\sqrt{g} \sqrt{g^{ii}} \prod_{j \ne i} dq^j$. Both follow from the metric of the coordinate system, also for curvilinear coordinates.
-    * A boundary integral with test (and trial) functions has the same form as a domain integral, and the two are added to impose flux and Robin conditions weakly. Use Legendre for these, since the Chebyshev weight is infinite on the boundary.
+    * `C.unit_normal` is the outward unit normal, $\pm \mathbf{b}^i / |\mathbf{b}^i|$ on the ends of axis $i$, and the surface element is $\sqrt{g} \sqrt{g^{ii}} \prod_{j \ne i} dX^j$. Both follow from the metric of the coordinate system, also for curvilinear coordinates.
+    * A boundary integral with test (and trial) functions has the same form as a domain integral, and the two are added to impose flux and Robin conditions weakly. We use Legendre for problems that are solved using integration by parts.
     * A smooth weight can go into the test function instead. On a mapped domain a power of $\sqrt{g}$, like $w = g v$ on the quadrilateral, can make the forms separable.
     * Without a test function, `inner(1, f)` returns the integral of `f` over the domain or the boundary, unweighted for every family. `f` must hold a `JAXFunction`, which gives the domain and the default number of quadrature points.
     * Boundary integrals of expressions that are nonlinear in a `JAXFunction` are not supported yet.

@@ -247,6 +247,52 @@ class BaseScalar(AtomicExpr):
         return self.system._map_base_scalar_to_symbol[self]
 
 
+class CartesianScalar(BaseScalar):
+    """Cartesian coordinate x, y or z of a curvilinear coordinate system.
+
+    It belongs to the curvilinear system, so the Cartesian coordinates of two
+    different systems are different symbols, even though both print as x.
+    ``doit`` writes it in the base scalars of its system, through the position
+    vector.
+
+    Until then it is independent of the base scalars, so ``C.x.diff(C.r)`` is
+    0. A derivative with respect to it is taken before ``doit``:
+    ``Derivative(f, C.x).doit()`` equals ``f.diff(C.x).doit()``. Use the
+    operators (``Grad``, ``Div``, ...) to differentiate in curvilinear
+    coordinates.
+
+    Args:
+        index: Cartesian coordinate index (0, 1 or 2 for x, y or z).
+        system: The curvilinear coordinate system.
+
+    Examples:
+        >>> import sympy as sp
+        >>> from jaxfun.coordinates import get_CoordSys
+        >>> r, theta = sp.symbols("r theta", real=True, positive=True)
+        >>> P = get_CoordSys(
+        ...     "P", sp.Lambda((r, theta), (r * sp.cos(theta), r * sp.sin(theta)))
+        ... )
+        >>> (P.x**2 + P.y**2).doit()
+        r**2*sin(theta)**2 + r**2*cos(theta)**2
+    """
+
+    def __new__(cls, index: int, system: CoordSys) -> Self:
+        index = _sympify(index)
+        system = _sympify(system)
+        obj = AtomicExpr.__new__(cls, index, system)
+        if index not in range(0, 3):
+            raise ValueError("Invalid index specified.")
+        obj._id = (index, system)
+        # The index may exceed the dimension of the system, e.g. z on a surface
+        obj._name = obj.name = ("x", "y", "z")[int(index)]
+        obj._pretty_form = obj._latex_form = obj._name
+        obj._system = system
+        return obj
+
+    def doit(self, **hints: Any) -> Expr:  # ty:ignore[invalid-method-override]
+        return self._system._map_xyz_to_base_scalar[self]
+
+
 class NormalComponent(AtomicExpr):
     """Component of the outward unit normal of a coordinate system.
 
@@ -585,6 +631,23 @@ def _vectoradd_sympystr(self: VectorAdd, printer: Any) -> str:
     return " + ".join(printer._print(m * k) for k, m in items)
 
 
+_sympy_derivative_doit = sp.Derivative.doit
+
+
+def _derivative_doit(self: sp.Derivative, **hints: Any) -> Basic:
+    # SymPy's doit evaluates the expression first, which writes a
+    # CartesianScalar in the base scalars, so that nothing depends on it any
+    # more and the derivative is 0. Differentiate first instead.
+    if hints.get("deep", True) and any(
+        isinstance(v, CartesianScalar) for v in self.variables
+    ):
+        rv = self.func(self.expr, *self.variable_count, evaluate=True)
+        if rv != self:
+            return rv.doit(**hints)
+    return _sympy_derivative_doit(self, **hints)
+
+
+sp.Derivative.doit = _derivative_doit
 VectorAdd._sympystr = _vectoradd_sympystr
 sp.vector.BaseDyadic = BaseDyadic  # ty:ignore[possibly-missing-submodule]
 sp.vector.BaseVector = BaseVector  # ty:ignore[possibly-missing-submodule]

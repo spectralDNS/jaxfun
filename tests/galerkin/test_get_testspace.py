@@ -12,6 +12,7 @@ from jaxfun.galerkin import (
     Chebyshev,
     Fourier,
     FunctionSpace,
+    Legendre,
     TensorProduct,
     TestFunction,
     TrialFunction,
@@ -49,6 +50,22 @@ def test_orthogonal_testspace_with_a_name_is_a_renamed_copy():
     assert (F.name, F.fun_str) == ("F", "E")
     assert W.orthogonal is W
     assert W.system is F.system and W.N == F.N
+
+
+def test_jacobi_testspaces_but_galerkin_are_the_gr_basis():
+    L = Legendre.Legendre(8)
+    S = L.get_recombined("GR").S.todense()
+    for kind in ("PG", "GR", "tau"):
+        G = L.get_testspace(kind, tau_basis=TAU_BASIS)
+        assert isinstance(G, GalerkinRecombined)
+        assert jnp.array_equal(G.S.todense(), S)
+
+
+def test_tensorproduct_tau_testspace_with_an_orthogonal_axis():
+    D = FunctionSpace(10, Legendre.Legendre, bcs=DD)
+    P = TensorProduct(D, Legendre.Legendre(8)).get_testspace("tau")
+    assert isinstance(P[0], TauRecombined)
+    assert isinstance(P[1], GalerkinRecombined)
 
 
 def test_orthogonal_testspace_rejects_scaling():

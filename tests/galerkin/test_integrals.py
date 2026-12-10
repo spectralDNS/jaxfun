@@ -15,7 +15,7 @@ from jaxfun.galerkin import (
 )
 from jaxfun.galerkin.Chebyshev import Chebyshev
 from jaxfun.galerkin.Fourier import Fourier
-from jaxfun.galerkin.inner import inner, project
+from jaxfun.galerkin.inner import inner
 from jaxfun.galerkin.Legendre import Legendre
 from jaxfun.operators import Div, Dot, Grad
 from jaxfun.utils.common import ulp
@@ -36,7 +36,7 @@ def test_domain_and_boundary_integrals(family) -> None:
     T = rectangle(family)
     C = T.system
     x, y = C.base_scalars()
-    uh = JAXFunction(project(x**3 * y**2 + y, T), T)
+    uh = JAXFunction(x**3 * y**2 + y, T)
     assert inner(1, uh) == pytest.approx(45, rel=TOL)
     assert inner(uh) == pytest.approx(45, rel=TOL)
     # int_0^2 d/dy(x^3 y^2 + y) at y = 3 dx = int_0^2 (6 x^3 + 1) dx
@@ -51,7 +51,7 @@ def test_sum_of_linear_terms_on_a_boundary() -> None:
     # Each occurrence of uh gets its own coefficient symbol, but the sum is linear
     T = rectangle(Legendre)
     x, y = T.system.base_scalars()
-    uh = JAXFunction(project(x**2 * y, T), T)
+    uh = JAXFunction(x**2 * y, T)
     both = inner(1, 2 * uh + uh.diff(x), boundary=(1, "right"))
     assert both == pytest.approx(28, rel=TOL)  # int_0^2 3(2x^2 + 2x) dx
 
@@ -59,7 +59,7 @@ def test_sum_of_linear_terms_on_a_boundary() -> None:
 def test_1d() -> None:
     D = FunctionSpace(5, Chebyshev, domain=(0, 4))
     x = D.system.base_scalars()[0]
-    uh = JAXFunction(project(x**2, D), D)
+    uh = JAXFunction(x**2, D)
     assert inner(1, uh) == pytest.approx(64 / 3, rel=TOL)
     assert inner(1, uh, boundary="right") == pytest.approx(16, rel=TOL)
     flux = inner(1, Dot(Grad(uh), D.system.unit_normal), boundary="all")
@@ -80,7 +80,7 @@ def test_flux_out_of_a_quadrilateral() -> None:
     D = FunctionSpace(4, Chebyshev)
     T = TensorProduct(D, D, system=C)
     X, Y = C.rv
-    uh = JAXFunction(project(X**2 + Y**2, T), T)
+    uh = JAXFunction(X**2 + Y**2, T)
     # By the divergence theorem: the Laplacian 4 times the area 17/2
     flux = inner(1, Dot(Grad(uh), C.unit_normal), boundary="all")
     assert flux == pytest.approx(34, rel=TOL)
@@ -93,7 +93,7 @@ def test_periodic_axis() -> None:
         FunctionSpace(4, Fourier), FunctionSpace(4, Legendre, domain=(1, 2)), system=P
     )
     theta, rho = P.base_scalars()
-    uh = JAXFunction(project(rho**2 * (1 + sp.cos(theta)), T), T)
+    uh = JAXFunction(rho**2 * (1 + sp.cos(theta)), T)
     assert inner(1, uh) == pytest.approx(7.5 * jnp.pi, rel=TOL)
     # On the circle r = 2: int 4 (1 + cos) 2 dtheta
     assert inner(1, uh, boundary=(1, "right")) == pytest.approx(16 * jnp.pi, rel=TOL)
@@ -104,7 +104,7 @@ def test_vector_flux() -> None:
     C = T.system
     x, y = C.base_scalars()
     W = CartesianProduct(T, T, rank=1)
-    w = JAXFunction(jnp.stack([project(x, T), project(y**2, T)]), W)
+    w = JAXFunction(x * C.i + y**2 * C.j, W)
     # int w.n ds = int div(w) dx = 6 + 2 * 9
     assert inner(1, Dot(w, C.unit_normal), boundary="all") == pytest.approx(24, rel=TOL)
     assert inner(1, Div(w)) == pytest.approx(24, rel=TOL)

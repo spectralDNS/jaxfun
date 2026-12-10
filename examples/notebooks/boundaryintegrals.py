@@ -38,7 +38,6 @@ def _():
         TestFunction,
         TrialFunction,
         inner,
-        project,
     )
     from jaxfun.operators import Div, Dot, Grad
     from jaxfun.utils.common import lambdify
@@ -61,7 +60,6 @@ def _():
         jnp,
         lambdify,
         plt,
-        project,
         sp,
     )
 
@@ -86,13 +84,13 @@ def _(mo):
 
 
 @app.cell
-def _(FunctionSpace, JAXFunction, Legendre, TensorProduct, inner, project, sp):
+def _(FunctionSpace, JAXFunction, Legendre, TensorProduct, inner, sp):
     R = TensorProduct(
         FunctionSpace(8, Legendre.Legendre, domain=(0, 2)),
         FunctionSpace(8, Legendre.Legendre, domain=(0, 3)),
         name="R",
     )
-    one = JAXFunction(project(sp.S.One, R), R, name="one")
+    one = JAXFunction(sp.S.One, R, name="one")
     for ends in ["all", 0, 1, (0, "left"), (1, "right"), [(0, "left"), (1, "right")]]:
         print(f"{ends!s:28}", inner(1, one, boundary=ends))
     return
@@ -341,7 +339,6 @@ def _(
     get_CoordSys,
     inner,
     jnp,
-    project,
     sp,
 ):
     theta, r = sp.symbols("theta r", real=True, positive=True)
@@ -353,7 +350,7 @@ def _(
         name="A",
     )
     theta, r = P.base_scalars()
-    ua = JAXFunction(project(sp.log(r) + (r * sp.cos(theta)) ** 2, A), A, name="u")
+    ua = JAXFunction(sp.log(r) + (r * sp.cos(theta)) ** 2, A, name="u")
 
     flux = Dot(Grad(ua), P.unit_normal)
     for circle in ["all", (1, "left"), (1, "right")]:
@@ -427,6 +424,8 @@ def _(mo):
 
     Testing with $w = g v$ amounts to integration by parts in an inner product weighted with $g$, much like the weight $1/\sqrt{1 - \xi^2}$ of a Chebyshev basis. The weight $g$ is smooth and positive up to the boundary, so the boundary integrals with $w$ exist. It is also part of $w$, so `Grad(w)` differentiates it along with $v$.
 
+    Along $\eta$ the basis has no boundary condition, so it spans all polynomials of degree less than $M$. We use the integrated Legendre basis, `get_recombined("integrated")`, which spans the same space as the plain Legendre basis, but the derivative of each basis function is a single Legendre polynomial. All the matrices along $\eta$ are then banded, whereas the stiffness matrices are dense in the plain Legendre basis, whatever the test space.
+
     The manufactured solution $u_e = \sin(x/2) \cos(y/3) + xy/4$ gives the data $f$, $u_D$, $k$ and $h$, with $\alpha = 2$. The bilinear boundary term also gets a contribution from the lifting of the Dirichlet data, so it is assembled with `kind="system"`, like the domain integral.
     """)
     return
@@ -449,14 +448,15 @@ def _(
     xi,
     y,
 ):
-    ue = sp.sin(x / 2) * sp.cos(y / 3) + x * y / 4
+    # doit writes x and y in xi and eta, for the boundary data and lambdify
+    ue = (sp.sin(x / 2) * sp.cos(y / 3) + x * y / 4).doit()
     alpha = 2
 
     def solve(M):
         bcs = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
         V = TensorProduct(
             FunctionSpace(M, Legendre.Legendre, bcs),
-            FunctionSpace(M, Legendre.Legendre),
+            FunctionSpace(M, Legendre.Legendre).get_recombined("integrated"),
             system=C,
             name="V",
         )
@@ -517,10 +517,10 @@ def _(mo):
 
 
 @app.cell
-def _(C, Div, Dot, Grad, JAXFunction, V, alpha, inner, project, ue, uh):
+def _(C, Div, Dot, Grad, JAXFunction, V, alpha, inner, ue, uh):
     U = JAXFunction(uh, V, name="U")
     O = V.get_orthogonal()
-    e = JAXFunction(project(ue, O), O, name="e")
+    e = JAXFunction(ue, O, name="e")
     n = C.unit_normal
 
     print("total flux:           ", inner(1, Dot(Grad(U), n), boundary="all"))

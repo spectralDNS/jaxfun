@@ -23,8 +23,13 @@ is the outward unit normal on each of them. Legendre, because the weak form
 needs integration by parts without a weight.
 """
 
+# ruff: noqa: E402
 import os
 import sys
+
+import jax
+
+jax.config.update("jax_enable_x64", True)
 
 import jax.numpy as jnp
 import matplotlib.pyplot as plt
@@ -72,24 +77,21 @@ C = get_CoordSys(
 xi, eta = C.base_scalars()
 ue = sp.sin(xi + sp.Rational(1, 2)) * sp.exp(sp.Rational(7, 10) * eta) + xi * eta**2
 
-M = 24
+M = 16
 bcsx = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
 D0 = FunctionSpace(M, Legendre, bcsx, name="D0", fun_str="phi")
-D1 = FunctionSpace(M, Legendre, name="D1", fun_str="psi")  # no condition
-P1 = D1.get_testspace("GR")  # basis recombination, but still span(D1) = span(P1)
-T = TensorProduct(D0, P1, system=C, name="T")
+D1 = FunctionSpace(M, Legendre).get_recombined("integrated", name="D1", fun_str="psi")
+T = TensorProduct(D0, D1, system=C, name="T")
 
 v = TestFunction(T, name="v")
 u = TrialFunction(T, name="u")
 
 w = v * C.sg**2
-# (grad(u), grad(v)) - (f, v) with f = -div(grad(ue))
 A, b = inner(Dot(Grad(u), Grad(w)) + w * Div(Grad(ue)), sparse=True, kind="system")
-# int_{eta=-1,1} h v ds with h = grad(ue).n
 bn = inner(w, Dot(Grad(ue), C.unit_normal), boundary=1, kind="linear")
-assert isinstance(b, Array) and isinstance(bn, Array)  # one field
+assert isinstance(b, Array) and isinstance(bn, Array)
 
-uh = A.solve(b + bn)
+uh = A.solve(b + bn, method="kron", kron_method="banded", auto_threshold=3000)
 
 N = 100
 xij, etaj = T.mesh(kind="uniform", N=(N, N))

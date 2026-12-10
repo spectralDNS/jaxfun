@@ -13,13 +13,13 @@ from sympy import Expr, Number, Symbol
 
 from jaxfun.coordinates import CoordSys
 from jaxfun.la import DiaMatrix, Matrix, diags
-from jaxfun.typing import TauBasis, TestSpaceKind, TriDiagMatrixFun
+from jaxfun.typing import RecombinedKind, TauBasis, TestSpaceKind, TriDiagMatrixFun
 from jaxfun.utils.common import Domain, cache_static, jit_method, jit_vmap, n
 
 from .orthogonal import OrthogonalSpace
 
 if TYPE_CHECKING:
-    from .composite import GalerkinRecombined, PGComposite
+    from .composite import GalerkinRecombined, Integrated
 
 alf, bet = sp.symbols("a,b", real=True)
 delta = sp.KroneckerDelta
@@ -103,40 +103,87 @@ class Jacobi(OrthogonalSpace):
         fun_str: str | None = None,
         scaling: sp.Expr | None = None,
         tau_basis: TauBasis | None = None,
-    ) -> OrthogonalSpace | PGComposite | GalerkinRecombined:
+    ) -> OrthogonalSpace | GalerkinRecombined:
         """Return the test space of `kind` for this space as trial space.
 
         Galerkin is this space itself, or a copy carrying `name` or `fun_str`
-        when given; it takes no `scaling`. Petrov-Galerkin is the `PGComposite`
-        of order 0: the order-1 test functions, one per mode, which keep
-        operators of up to first derivatives banded. It spans this space, so
-        Galerkin-recombined is the same space. Jacobi spaces with alpha != beta
-        have only the Galerkin test space. There is no 'tau' test space without
-        boundary conditions, so `tau_basis` is not used.
+        when given; it takes no `scaling`. The other kinds are all the same
+        space, the 'GR' basis of `get_recombined`: the order-1 Petrov-Galerkin
+        test functions, one per mode, which keep operators of up to first
+        derivatives banded. Truncated to N modes the last two are
+        :math:`Q_{N-2}` and :math:`Q_{N-1}`, so they span this space, and
+        recombining them changes nothing. With no boundary conditions there are
+        no tau polynomials, and the 'tau' test space is this span too, so
+        `tau_basis` is not used. Jacobi spaces with alpha != beta have only the
+        Galerkin test space.
         """
         from .composite import PGComposite
 
         kind = TestSpaceKind.coerce(kind)
         if kind == TestSpaceKind.GALERKIN or self.alpha != self.beta:
             return super().get_testspace(kind, name, fun_str, scaling)
-        if kind == TestSpaceKind.TAU:
-            raise NotImplementedError(
-                "The 'tau' test space needs a trial space with boundary conditions."
-            )
         P = PGComposite(
             self.N,
             type(self),
             order=0,
             domain=self.domain,
             system=self.system,
-            name=name,
-            fun_str=fun_str,
             scaling=scaling,
             **self.parameters,
         )
-        if kind == TestSpaceKind.PETROV_GALERKIN:
-            return P
         return P.recombine(self, name=name, fun_str=fun_str)
+
+    def get_recombined(
+        self,
+        kind: RecombinedKind | str,
+        name: str | None = None,
+        fun_str: str | None = None,
+    ) -> Integrated | GalerkinRecombined:
+        r"""Return another basis of this space, recombined for sparse matrices.
+
+        The returned space spans exactly this one, :math:`\{Q_0, \ldots,
+        Q_{N-1}\}`, with no boundary conditions: only the basis differs. It is a
+        trial space like this one, and its Galerkin test space is itself.
+
+        - 'integrated' (`Integrated`): :math:`Q_0`, then antiderivatives of
+          :math:`Q_0, \ldots, Q_{N-2}`. The stencil is lower triangular. The
+          Galerkin matrices of forms with up to first derivatives on both the
+          test and the trial functions are banded, as in weak forms with
+          natural boundary conditions.
+        - 'GR' (`GalerkinRecombined`): the order-1 Petrov-Galerkin functions
+          :math:`(1-x^2) Q'_{j+1}`, scaled, for j < N-2, then :math:`Q_{N-2}`
+          and :math:`Q_{N-1}`. The stencil is upper triangular. It is the
+          space `get_testspace` returns for 'PG', 'GR' and 'tau', and keeps
+          matrices with up to first derivatives on the trial functions banded.
+
+        Args:
+            kind: The basis, 'integrated' or 'GR'.
+            name: Space name, by default "I" or "GR".
+            fun_str: Symbol stem for basis functions.
+
+        Raises:
+            NotImplementedError: for 'GR' if alpha != beta.
+        """
+        from .composite import Integrated
+
+        kind = RecombinedKind.coerce(kind)
+        if kind == RecombinedKind.GALERKIN_RECOMBINED:
+            if self.alpha != self.beta:
+                raise NotImplementedError("The 'GR' basis needs alpha = beta")
+            return cast(
+                "GalerkinRecombined",
+                self.get_testspace(TestSpaceKind.GR, name=name, fun_str=fun_str),
+            )
+        return Integrated(
+            self.N,
+            type(self),
+            {},
+            domain=self.domain,
+            name=name if name is not None else "I",
+            fun_str=fun_str if fun_str is not None else "phi",
+            system=self.system,
+            **self.parameters,
+        )
 
     def _evaluate(self, X: float | Array, c: Array) -> Array:
         """Evaluate Jacobi series sum_k c_k P_k^{(α,β)}(X)

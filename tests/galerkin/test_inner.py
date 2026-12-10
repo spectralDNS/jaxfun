@@ -833,6 +833,20 @@ def test_project_and_forward_refuse_a_boundary_lifting(dims: int) -> None:
         V.forward(jnp.zeros(V.num_quad_points))
 
 
+def test_project_in_cartesian_coordinates_of_a_curvilinear_system() -> None:
+    theta, r = sp.symbols("theta r", real=True, positive=True)
+    P = get_CoordSys("P", sp.Lambda((theta, r), (r * sp.cos(theta), r * sp.sin(theta))))
+    T = TensorProduct(
+        FunctionSpace(6, Legendre, domain=(0, sp.pi / 2)),
+        FunctionSpace(6, Legendre, domain=(1, 2)),
+        system=P,
+    )
+    x, y = P.position_vector()
+    got = project(P.x**2 * P.y, T)
+    assert jnp.allclose(got, project(x**2 * y, T), atol=ulp(100))
+    assert jnp.allclose(cast(Array, JAXFunction(P.x**2 * P.y, T).array), got)
+
+
 def test_inner_merges_terms_that_share_factors():
     D = FunctionSpace(8, Legendre, bcs={"left": {"D": 0}, "right": {"D": 0}})
     T = TensorProduct(D, D)
@@ -858,9 +872,9 @@ def test_inner_assembles_each_shared_factor_once(
     original = inner_module.inner_bilinear
     calls: list[sp.Expr] = []
 
-    def counting(*args):
+    def counting(*args, **kwargs):
         calls.append(args[0])
-        return original(*args)
+        return original(*args, **kwargs)
 
     monkeypatch.setattr(inner_module, "inner_bilinear", counting)
     V = Legendre(5)
@@ -874,6 +888,19 @@ def test_inner_assembles_each_shared_factor_once(
     terms = [inner(3 * v * u, kind="bilinear"), inner(2 * s * v * u, kind="bilinear")]
     expected = sum(cast(TPMatrix, t).todense() for t in terms)
     assert jnp.allclose(A.todense(), expected, atol=ulp(100))
+
+
+def test_linear_jaxfunction_with_nonseparable_coefficient() -> None:
+    """A JAXFunction term whose coefficient does not separate is the matrix of
+    the same term with a trial function, applied to the coefficients."""
+    T = TensorProduct(Legendre(4), Legendre(4))
+    x, y = T.system.base_scalars()
+    c = jnp.arange(1.0, 17.0).reshape(4, 4) / 16
+    v, u = TestFunction(T), TrialFunction(T)
+    b = inner(3 * v * JAXFunction(c, T) / (2 + x * y), kind="linear")
+    A = inner(3 * v * u / (2 + x * y), kind="bilinear")
+    assert isinstance(b, Array)
+    assert jnp.allclose(b, (A.todense() @ c.ravel()).reshape(4, 4), atol=ulp(100))
 
 
 def test_inner_symbolic_metric_matches_explicit() -> None:
@@ -899,3 +926,21 @@ def test_inner_symbolic_metric_matches_explicit() -> None:
         A = cast(TPMatrices, inner(v * Div(Grad(u)) * C.sg**2, sparse=True))
         dense.append(A.todense())
     assert jnp.allclose(dense[0], dense[1], atol=ulp(1000))
+
+
+def test_fourier_quadrature_conjugates_the_test_function() -> None:
+    F = FunctionSpace(6, Fourier)
+    x = F.system.base_scalars()[0]
+    v, u = TestFunction(F), TrialFunction(F)
+    # Quadrature agrees with the precomputed matrix, Nyquist mode k = 3 aside
+    A = inner(v * u.diff(x), kind="bilinear").todense()
+    B = inner(v * u.diff(x), use_precomputed_matrices=False, kind="bilinear").todense()
+    keep = np.array([0, 1, 2, 4, 5])
+    assert jnp.allclose(A[keep][:, keep], B[keep][:, keep], atol=ulp(100))
+    # A variable coefficient applied to an odd function: (sin cos, v)
+    c = JAXFunction(sp.cos(x), F).array
+    assert isinstance(c, Array)
+    S = inner(v * sp.sin(x) * u, kind="bilinear").todense()
+    b = inner(v * sp.sin(x) * sp.cos(x), kind="linear")
+    assert isinstance(b, Array)
+    assert jnp.allclose(S @ c, b, atol=ulp(1000))

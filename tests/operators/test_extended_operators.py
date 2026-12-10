@@ -14,7 +14,6 @@ from jaxfun.operators import (
     curl,
     divergence,
     dot,
-    express,
     gradient,
     outer,
 )
@@ -101,9 +100,8 @@ def test_grad_transpose_of_unevaluated_fields():
     assert Grad(s, transpose=True)._transpose is False
 
 
-def test_gradient_product_single_system_after_express():
-    scalar_cart = N.x + N.y
-    scalar_c = express(scalar_cart, C)  # express scalar in cylindrical system
+def test_gradient_product_single_system_cartesian_coordinates():
+    scalar_c = (C.x + C.y).doit()  # Cartesian x + y in cylindrical coordinates
     expr = (C.r * C.b_r) + scalar_c * C.b_r
     g = gradient(expr)
     assert getattr(g, "is_Vector", False) or getattr(g, "is_Dyadic", False)
@@ -148,16 +146,6 @@ def test_identity_and_constant():
     # I = b_i ⊗ b^i
     for k, kt in zip(C.base_vectors(), C.contravariant_base_vectors(), strict=True):
         assert any(isinstance(a, BaseDyadic) and a.args == (k, kt) for a in Id.args)
-
-
-def test_express_between_systems():
-    from jaxfun.operators import express
-
-    # Express N.x*N.i (cartesian) in C system; should substitute x,y,z mapping
-    expr = N.x + N.y
-    out = express(expr, C)
-    # Contains C.r and trigonometric functions
-    assert out.has(C.r)
 
 
 def test_global_doit_vector_and_dyadic_add():

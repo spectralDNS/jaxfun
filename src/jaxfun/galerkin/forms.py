@@ -17,6 +17,7 @@ Main entry points:
   split(form_expr)         -> decompose full weak form into grouped terms
 """
 
+from collections.abc import Mapping
 from typing import Protocol, TypeGuard
 
 import sympy as sp
@@ -25,6 +26,7 @@ from sympy.core.function import AppliedUndef
 from jaxfun.coordinates import (
     BaseTime,
     CoordSys,
+    NormalComponent,
     _is_tensorlike,
     _is_vectorlike,
     get_system as get_system,
@@ -153,22 +155,19 @@ def check_if_nonlinear_in_jaxfunction(a: sp.Basic) -> bool:
     if not len(jaxfunctions):
         return False
 
+    def _degree_above_one(expr: sp.Basic) -> bool:
+        # doit gives every occurrence of a JAXFunction its own coefficient
+        # symbol, so u + du/dx holds two. Count the degree in all of them
+        # together, by scaling each with one t.
+        t = sp.Dummy("t")
+        scaled = expr.xreplace({jf: t * jf for jf in get_jaxfunctions(expr)})
+        return sp.diff(scaled, t, 2) != 0
+
     def _is_nonlinear_in_jaxfunction(a: sp.Basic) -> bool:
         ad = a.doit(linear=True)  # assume linear
         if ad.is_Vector:
-            for comp in ad.components.values():
-                jf = get_jaxfunctions(comp)
-                if len(jf) > 1:
-                    return True
-                jf = jf.pop()
-                if sp.diff(comp, jf, 2) != 0:
-                    return True
-            return False
-        jf = get_jaxfunctions(ad)
-        if len(jf) > 1:
-            return True
-        jf = jf.pop()
-        return sp.diff(ad, jf, 2) != 0
+            return any(_degree_above_one(comp) for comp in ad.components.values())
+        return _degree_above_one(ad)
 
     if len(jaxfunctions) > 1:
         return any(_is_nonlinear_in_jaxfunction(s) for s in a.args)
@@ -243,7 +242,11 @@ def unwrap_single_testfunction(
     return v
 
 
-def split(forms: sp.Expr) -> ResultDict:
+def split(
+    forms: sp.Expr,
+    restrict: Mapping[sp.Basic, sp.Expr] | None = None,
+    normal: Mapping[NormalComponent, sp.Expr] | None = None,
+) -> ResultDict:
     """Split a full weak form expression into linear and bilinear parts.
 
     For each additive term:
@@ -254,6 +257,13 @@ def split(forms: sp.Expr) -> ResultDict:
 
     Args:
         forms: SymPy expression representing the (expanded) weak form.
+        restrict: Optional values of coordinates, e.g. ``{eta: 1}``, put into
+            the coefficients but not into the test and trial functions. This
+            restricts the coefficients to a boundary, where the test and trial
+            functions are evaluated by the caller.
+        normal: Optional values of the normal components on that boundary,
+            put into each term before it is evaluated. A term they make zero
+            is kept with a zero coefficient, so that it still has its shape.
 
     Returns:
         {
@@ -288,12 +298,13 @@ def split(forms: sp.Expr) -> ResultDict:
                 if test is not None or trial is not None:
                     rest.append(arg)
                     continue
+                # Jaxc carries the JAXFunction tag too, so it goes first
+                if arg.atoms(Jaxc):
+                    jaxc.append(arg)
+                    continue
                 jaxfuns = get_jaxfunctions(arg)
                 if len(jaxfuns) > 0:
                     jfun.append(arg)
-                    continue
-                if arg.atoms(Jaxc):
-                    jaxc.append(arg)
                     continue
                 if len(arg.free_symbols) <= 1:
                     rest.append(arg)
@@ -310,7 +321,7 @@ def split(forms: sp.Expr) -> ResultDict:
                 if len(jfun) > 0:
                     d["jaxfunction"] = sp.Mul(*jfun)
                 if len(jaxc) > 0:
-                    d["coeff"] = jaxc[0]
+                    d["coeff"] = d.get("coeff", sp.S.One) * sp.Mul(*jaxc)
         if d is None:
             raise RuntimeError("Could not split form")
         return d
@@ -319,9 +330,14 @@ def split(forms: sp.Expr) -> ResultDict:
     for term in sp.Add.make_args(forms):
         basisfunctions = get_basisfunctions(term)
         bilinear = basisfunctions[1] not in (None, set())
-        arg = term.doit(
-            linear=not (bilinear or check_if_nonlinear_in_jaxfunction(term))
-        )
+        linear = not (bilinear or check_if_nonlinear_in_jaxfunction(term))
+        arg = (term.xreplace(normal) if normal else term).doit(linear=linear)
+        # The normal on this boundary may make the term vanish, together with
+        # its test function. Then the term without it gives the test and trial
+        # functions, and all coefficients are zero.
+        zero = bool(normal) and arg == 0
+        if zero:
+            arg = term.doit(linear=linear)
         if _is_tensorlike(arg):
             # Only the evaluated term reveals its rank. Caught here, since
             # factor() below may never return for a vector or dyadic.
@@ -338,13 +354,52 @@ def split(forms: sp.Expr) -> ResultDict:
             arg = V.system.expand_metric(sp.expand(arg))
         for argi in sp.Add.make_args(arg.factor().expand()):
             basisfunctions = get_basisfunctions(argi)
-            d = _split(argi)
+            if zero or restrict:
+                kept, coeff = _restrict_coefficients(argi, restrict or {})
+                if zero or coeff.is_zero:
+                    # Kept with a zero coefficient rather than dropped, so a form
+                    # that vanishes on the boundary still has its shape.
+                    d = _split(kept)
+                    d["coeff"] = _zero_coefficient(d.get("coeff", 1))
+                else:
+                    d = _split(kept * coeff)
+            else:
+                d = _split(argi)
             if basisfunctions[1] in (None, set()):
                 result["linear"] = add_result(result["linear"], d, V.system)
             else:
                 result["bilinear"] = add_result(result["bilinear"], d, V.system)
 
     return result
+
+
+def _zero_coefficient(coeff: sp.Expr | float) -> sp.Expr:
+    """Return a zero coefficient that keeps the Jaxc factors of `coeff`.
+
+    A term linear in a JAXFunction is told apart from a bilinear one by the
+    Jaxc in its coefficient, so a zero must keep it: as 0 * Jaxc, unevaluated,
+    the term still assembles a (zero) load vector.
+    """
+    jaxc = sp.sympify(coeff).atoms(Jaxc)
+    return sp.Mul(sp.S.Zero, *jaxc, evaluate=False) if jaxc else sp.S.Zero
+
+
+def _restrict_coefficients(
+    term: sp.Expr, restrict: Mapping[sp.Basic, sp.Expr]
+) -> tuple[sp.Expr, sp.Expr]:
+    """Split `term` into the factors kept as they are and the restricted rest.
+
+    Factors holding a test or trial function, or a JAXFunction, are kept: their
+    coordinates are arguments, not values. `restrict` is substituted into the
+    product of all other factors, which is returned second.
+    """
+    kept, coeffs = [], []
+    for f in sp.Mul.make_args(term):
+        if get_basisfunctions(f) != (None, None) or get_jaxfunctions(f):
+            kept.append(f)
+        else:
+            coeffs.append(f)
+    return sp.Mul(*kept), sp.Mul(*coeffs).xreplace(dict(restrict))
 
 
 def _nonseparable_kinds(d: InnerResultDict) -> tuple[str, ...]:
@@ -400,7 +455,8 @@ def add_result(
         if sp.sympify(g["coeff"]).atoms(Jaxc) != sp.sympify(d["coeff"]).atoms(Jaxc):
             continue
         if not kinds:
-            g["coeff"] += d["coeff"]
+            coeff = g["coeff"] + d["coeff"]
+            g["coeff"] = _zero_coefficient(g["coeff"]) if coeff == 0 else coeff
         elif len(kinds) > 1 or _merge_would_hide_time(g, d, time):
             # Folding `coeff` into the coordinate-dependent factor is fine for
             # a numeric coefficient, but a *time* factor lives in `coeff`

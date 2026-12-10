@@ -42,6 +42,13 @@ def test_integrated_legendre_stencil():
     assert np.allclose(S, ref)
 
 
+@pytest.mark.parametrize("family", [Legendre, Chebyshev])
+def test_integrated_one_mode_is_q0(family):
+    V = family(1).get_recombined("integrated")
+    assert np.allclose(_dense(V.S), np.eye(1))
+    assert np.allclose(_dense(V.derivative_stencil), 0)
+
+
 @pytest.mark.parametrize(
     "family,kw", [(Legendre, {}), (Chebyshev, {}), (Jacobi, {"alpha": 0.5, "beta": 1})]
 )

@@ -926,3 +926,21 @@ def test_inner_symbolic_metric_matches_explicit() -> None:
         A = cast(TPMatrices, inner(v * Div(Grad(u)) * C.sg**2, sparse=True))
         dense.append(A.todense())
     assert jnp.allclose(dense[0], dense[1], atol=ulp(1000))
+
+
+def test_fourier_quadrature_conjugates_the_test_function() -> None:
+    F = FunctionSpace(6, Fourier)
+    x = F.system.base_scalars()[0]
+    v, u = TestFunction(F), TrialFunction(F)
+    # Quadrature agrees with the precomputed matrix, Nyquist mode k = 3 aside
+    A = inner(v * u.diff(x), kind="bilinear").todense()
+    B = inner(v * u.diff(x), use_precomputed_matrices=False, kind="bilinear").todense()
+    keep = np.array([0, 1, 2, 4, 5])
+    assert jnp.allclose(A[keep][:, keep], B[keep][:, keep], atol=ulp(100))
+    # A variable coefficient applied to an odd function: (sin cos, v)
+    c = JAXFunction(sp.cos(x), F).array
+    assert isinstance(c, Array)
+    S = inner(v * sp.sin(x) * u, kind="bilinear").todense()
+    b = inner(v * sp.sin(x) * sp.cos(x), kind="linear")
+    assert isinstance(b, Array)
+    assert jnp.allclose(S @ c, b, atol=ulp(1000))

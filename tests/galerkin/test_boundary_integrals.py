@@ -69,6 +69,27 @@ def test_1d_end_values() -> None:
     assert jnp.allclose(A, jnp.outer(P1, P1) + jnp.outer(Pm1, Pm1))
 
 
+def test_1d_jaxfunction_vanishing_on_boundary() -> None:
+    # A coefficient that vanishes on the boundary still gives a load vector.
+    D = FunctionSpace(4, Legendre, domain=(0, 2))
+    v, uh = TestFunction(D), JAXFunction(jnp.ones(D.dim), D)
+    x = D.system.base_scalars()[0]
+    assert jnp.allclose(load(v * x * uh, boundary="left"), 0)
+    assert jnp.allclose(load(v * x * (2 - x) * uh, boundary="all"), 0)
+
+
+@pytest.mark.parametrize("boundary", [(0, "left"), "all"])
+def test_2d_jaxfunction_matches_bilinear(rectangle, boundary) -> None:
+    # (x + 1) * uh expands to a term x * uh that vanishes on x = 0.
+    v, u = TestFunction(rectangle), TrialFunction(rectangle)
+    x = rectangle.system.base_scalars()[0]
+    c = jnp.arange(1.0, 17.0).reshape(4, 4)
+    uh = JAXFunction(c, rectangle)
+    A = inner(v * (x + 1) * u, boundary=boundary, kind="bilinear").todense()
+    b = load(v * (x + 1) * uh, boundary=boundary)
+    assert jnp.allclose(b.ravel(), A @ c.ravel(), rtol=1e-5)
+
+
 @pytest.mark.parametrize(
     "boundary, length",
     [
@@ -117,6 +138,28 @@ def test_periodic_axis_has_no_boundary() -> None:
     assert load(v, boundary="all")[0, 0] == pytest.approx(6 * jnp.pi)
     with pytest.raises(ValueError, match="periodic"):
         inner(v, boundary=1)
+
+
+def test_zero_normal_flux_on_a_face(rectangle) -> None:
+    # n_x = 0 on y = 3 erases the test function, evaluated or not
+    v, u = TestFunction(rectangle), TrialFunction(rectangle)
+    C = rectangle.system
+    nx = Dot(C.i, C.unit_normal)
+    for n in (nx, nx.doit()):
+        assert jnp.allclose(load(v * n, boundary=(1, "right")), 0)
+        A = inner(u * v * n, boundary=(1, "right"), kind="bilinear")
+        assert jnp.allclose(A.todense(), 0)
+    # On "all" only x = 0 and x = 2 contribute: 3 * (P_i(1) - P_i(-1)) for j = 0
+    b = load(v * nx, boundary="all")
+    assert jnp.allclose(b[:, 0], jnp.array([0.0, 6, 0, 6]), atol=1e-6)
+    assert jnp.allclose(b[:, 1:], 0, atol=1e-6)
+
+
+@pytest.mark.parametrize("boundary", ["left", "right", "all", 0, (0, "left")])
+def test_1d_periodic_has_no_boundary(boundary) -> None:
+    v = TestFunction(FunctionSpace(8, Fourier))
+    with pytest.raises(ValueError, match="periodic"):
+        inner(v, boundary=boundary)
 
 
 def test_weak_robin_1d() -> None:

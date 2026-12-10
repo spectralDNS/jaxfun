@@ -56,6 +56,15 @@ def test_sum_of_linear_terms_on_a_boundary() -> None:
     assert both == pytest.approx(28, rel=TOL)  # int_0^2 3(2x^2 + 2x) dx
 
 
+def test_none_quad_points_from_the_jaxfunction() -> None:
+    # A None axis takes the JAXFunction's points, not the constant test space's
+    T = rectangle(Legendre)
+    x, y = T.system.base_scalars()
+    uh = JAXFunction(x**2 * y**2, T)
+    for n in ((None, 4), (4, None)):
+        assert inner(1, uh, num_quad_points=n) == pytest.approx(24, rel=TOL)
+
+
 def test_1d() -> None:
     D = FunctionSpace(5, Chebyshev, domain=(0, 4))
     x = D.system.base_scalars()[0]
@@ -97,6 +106,15 @@ def test_periodic_axis() -> None:
     assert inner(1, uh) == pytest.approx(7.5 * jnp.pi, rel=TOL)
     # On the circle r = 2: int 4 (1 + cos) 2 dtheta
     assert inner(1, uh, boundary=(1, "right")) == pytest.approx(16 * jnp.pi, rel=TOL)
+
+
+def test_odd_fourier_function() -> None:
+    # A non-even function has imaginary coefficients, conjugated wrongly before
+    F = FunctionSpace(8, Fourier)
+    x = F.system.base_scalars()[0]
+    uh = JAXFunction(sp.sin(x), F)
+    assert inner(1, sp.sin(x) * uh) == pytest.approx(jnp.pi, rel=TOL)
+    assert inner(1, sp.cos(x) * uh) == pytest.approx(0, abs=ulp(1000))
 
 
 def test_vector_flux() -> None:

@@ -1499,6 +1499,8 @@ class Integrated(Composite):
 
     def _default_stencil(self) -> Stencil:
         """Return the integrated stencil, from the recurrence Q = B^T Q'."""
+        if self.N == 1:
+            return Stencil({0: 1})
         Q = self.orthogonal
         # Q_{k-1} = sum_i b(i, k-1) Q'_i, so row k holds column k-1 of B.
         rule = {-2: Q.b(n - 2, n - 1), 0: Q.b(n, n - 1)}

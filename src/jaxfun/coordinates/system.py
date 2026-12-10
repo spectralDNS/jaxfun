@@ -476,7 +476,19 @@ class CoordSys(Basic):
         over. Outside a boundary integral the normal has no value.
 
         Example:
-            >>> b = inner(v, Dot(Grad(ue), C.unit_normal), boundary="all")
+            >>> from jaxfun.galerkin import FunctionSpace, TensorProduct, inner
+            >>> from jaxfun.galerkin.arguments import TestFunction
+            >>> from jaxfun.galerkin.Legendre import Legendre
+            >>> from jaxfun.operators import Dot, Grad
+            >>> T = TensorProduct(
+            ...     FunctionSpace(4, Legendre), FunctionSpace(4, Legendre)
+            ... )
+            >>> C = T.system
+            >>> x, y = C.base_scalars()
+            >>> v = TestFunction(T)
+            >>> b = inner(v, Dot(Grad(x**2 * y), C.unit_normal), boundary="all")
+            >>> b.shape
+            (4, 4)
         """
         if self._unit_normal is None:
             terms = [

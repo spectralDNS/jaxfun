@@ -382,9 +382,13 @@ def _integrate(
         for s in axes[0]
     ]
     V = ones[0] if one_dim else TensorProduct(*ones, system=system)
+    counts = [max(s.num_quad_points for s in column) for column in zip(*axes)]
     if num_quad_points is None:
-        counts = [max(s.num_quad_points for s in column) for column in zip(*axes)]
         num_quad_points = counts[0] if len(counts) == 1 else tuple(counts)
+    elif isinstance(num_quad_points, tuple):
+        num_quad_points = tuple(
+            c if n is None else n for n, c in zip(num_quad_points, counts, strict=True)
+        )
     # Precomputed matrices pair a test space only with its own family
     result = inner(
         TestFunction(V) * expr,
@@ -771,6 +775,7 @@ def _boundary_ends(
                     f'"{item}" names an end of a 1D space; for {name} use '
                     f'(axis, "{item}")'
                 )
+            both(0)
             return [(0, cast(_Side, item))]
         if is_end(item):
             axis, side = item
@@ -822,6 +827,7 @@ def _prepare_inner_context(
         trial_space: TrialSpaceType | None = getattr(U, "functionspace", None)
     measure = test_space.system.sg
     restrict: dict[sp.Basic, sp.Expr] | None = None
+    normal: dict[NormalComponent, sp.Expr] | None = None
     points: dict[int, float] = {}
     if end is not None:
         # On the end q^i = c of axis i: the normal of that end, the surface
@@ -829,13 +835,13 @@ def _prepare_inner_context(
         # along axis i evaluated at the end of the reference domain.
         axis, side = end
         system = test_space.system
-        expr = expr.xreplace(system.normal_components(axis, side))
+        normal = system.normal_components(axis, side)
         measure = system.boundary_measure(axis)
         domain = _axis_spaces(test_space)[axis].domain
         bound = domain.lower if side == "left" else domain.upper
         restrict = {system.base_scalars()[axis]: sp.sympify(bound)}
         points = {axis: -1.0 if side == "left" else 1.0}
-    allforms = split(expr * measure, restrict)
+    allforms = split(expr * measure, restrict, normal)
     a_forms = allforms["bilinear"]
     b_forms = allforms["linear"]
 
@@ -1574,12 +1580,13 @@ def inner_bilinear(
         Pi = vo.evaluate_basis_derivative(xj, k=i)
         Pj = uo.evaluate_basis_derivative(xj, k=j)
 
+        # The test function is the conjugated one, as in the precomputed matrices
         if multivar:
-            multi: Array = v.apply_stencil_right(w[:, None] * Pi)
-            multj: Array = u.apply_stencil_right(jnp.conj(Pj))
+            multi: Array = v.apply_stencil_right(w[:, None] * jnp.conj(Pi))
+            multj: Array = u.apply_stencil_right(Pj)
             return multi, multj
 
-        z = Matrix(matmat(Pi.T * w[None, :], jnp.conj(Pj)))
+        z = Matrix(matmat(jnp.conj(Pi).T * w[None, :], Pj))
 
     if isinstance(v, Composite) and u == v:
         z = v.apply_stencil_galerkin(z)

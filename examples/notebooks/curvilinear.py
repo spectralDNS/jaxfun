@@ -445,7 +445,7 @@ def _(mo):
     mo.md(r"""
     The metric tensor is diagonal since the cylindrical coordinates are orthogonal.
 
-    We can also create vectors in Cartesian Coordinates and transform them into the curvilinear system. For example, the position vector in Cartesian coordinates is
+    We can also create vectors in Cartesian Coordinates and transform them into the curvilinear system. The Cartesian coordinates $x, y, z$ of the system `C` are `C.x`, `C.y` and `C.z`, and the Cartesian unit vectors are found in the parent (Cartesian) coordinate system `C._parent`. For example, the position vector in Cartesian coordinates is
     """)
     return
 
@@ -453,7 +453,7 @@ def _(mo):
 @app.cell
 def _(C, display):
     R = C._parent  # The Cartesian coordinate system
-    p = R.x * R.i + R.y * R.j + R.z * R.k
+    p = C.x * R.i + C.y * R.j + C.z * R.k
     display(p)
     return (p,)
 
@@ -461,7 +461,7 @@ def _(C, display):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Running `doit` on this vector transforms the components into computational coordinates, but does not change basis
+    Running `doit` on this vector writes the components in the computational coordinates $(r, \theta, z)$, through the position vector of `C`, but does not change basis. Note that the coordinates must be those of `C`. The coordinates `R.x`, `R.y`, `R.z` of the parent system are plain Cartesian coordinates that belong to no curvilinear system, and `doit` leaves them unchanged.
     """)
     return
 

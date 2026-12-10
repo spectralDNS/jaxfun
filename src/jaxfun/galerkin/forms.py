@@ -26,6 +26,7 @@ from sympy.core.function import AppliedUndef
 from jaxfun.coordinates import (
     BaseTime,
     CoordSys,
+    NormalComponent,
     _is_tensorlike,
     _is_vectorlike,
     get_system as get_system,
@@ -242,7 +243,9 @@ def unwrap_single_testfunction(
 
 
 def split(
-    forms: sp.Expr, restrict: Mapping[sp.Basic, sp.Expr] | None = None
+    forms: sp.Expr,
+    restrict: Mapping[sp.Basic, sp.Expr] | None = None,
+    normal: Mapping[NormalComponent, sp.Expr] | None = None,
 ) -> ResultDict:
     """Split a full weak form expression into linear and bilinear parts.
 
@@ -258,6 +261,9 @@ def split(
             the coefficients but not into the test and trial functions. This
             restricts the coefficients to a boundary, where the test and trial
             functions are evaluated by the caller.
+        normal: Optional values of the normal components on that boundary,
+            put into each term before it is evaluated. A term they make zero
+            is kept with a zero coefficient, so that it still has its shape.
 
     Returns:
         {
@@ -324,9 +330,14 @@ def split(
     for term in sp.Add.make_args(forms):
         basisfunctions = get_basisfunctions(term)
         bilinear = basisfunctions[1] not in (None, set())
-        arg = term.doit(
-            linear=not (bilinear or check_if_nonlinear_in_jaxfunction(term))
-        )
+        linear = not (bilinear or check_if_nonlinear_in_jaxfunction(term))
+        arg = (term.xreplace(normal) if normal else term).doit(linear=linear)
+        # The normal on this boundary may make the term vanish, together with
+        # its test function. Then the term without it gives the test and trial
+        # functions, and all coefficients are zero.
+        zero = bool(normal) and arg == 0
+        if zero:
+            arg = term.doit(linear=linear)
         if _is_tensorlike(arg):
             # Only the evaluated term reveals its rank. Caught here, since
             # factor() below may never return for a vector or dyadic.
@@ -343,13 +354,13 @@ def split(
             arg = V.system.expand_metric(sp.expand(arg))
         for argi in sp.Add.make_args(arg.factor().expand()):
             basisfunctions = get_basisfunctions(argi)
-            if restrict:
-                kept, coeff = _restrict_coefficients(argi, restrict)
-                if coeff.is_zero:
+            if zero or restrict:
+                kept, coeff = _restrict_coefficients(argi, restrict or {})
+                if zero or coeff.is_zero:
                     # Kept with a zero coefficient rather than dropped, so a form
                     # that vanishes on the boundary still has its shape.
                     d = _split(kept)
-                    d["coeff"] = sp.S.Zero
+                    d["coeff"] = _zero_coefficient(d.get("coeff", 1))
                 else:
                     d = _split(kept * coeff)
             else:
@@ -360,6 +371,17 @@ def split(
                 result["bilinear"] = add_result(result["bilinear"], d, V.system)
 
     return result
+
+
+def _zero_coefficient(coeff: sp.Expr | float) -> sp.Expr:
+    """Return a zero coefficient that keeps the Jaxc factors of `coeff`.
+
+    A term linear in a JAXFunction is told apart from a bilinear one by the
+    Jaxc in its coefficient, so a zero must keep it: as 0 * Jaxc, unevaluated,
+    the term still assembles a (zero) load vector.
+    """
+    jaxc = sp.sympify(coeff).atoms(Jaxc)
+    return sp.Mul(sp.S.Zero, *jaxc, evaluate=False) if jaxc else sp.S.Zero
 
 
 def _restrict_coefficients(
@@ -433,7 +455,8 @@ def add_result(
         if sp.sympify(g["coeff"]).atoms(Jaxc) != sp.sympify(d["coeff"]).atoms(Jaxc):
             continue
         if not kinds:
-            g["coeff"] += d["coeff"]
+            coeff = g["coeff"] + d["coeff"]
+            g["coeff"] = _zero_coefficient(g["coeff"]) if coeff == 0 else coeff
         elif len(kinds) > 1 or _merge_would_hide_time(g, d, time):
             # Folding `coeff` into the coordinate-dependent factor is fine for
             # a numeric coefficient, but a *time* factor lives in `coeff`

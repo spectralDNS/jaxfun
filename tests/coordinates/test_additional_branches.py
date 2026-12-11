@@ -33,7 +33,7 @@ def test_base_time_and_subsystem_assertion():
     r, t = sp.symbols("r t")
     C = get_CoordSys("C", Lambda((r,), (r,)))
     t0 = C.base_time()
-    assert t0._id[0] == 1  # dims used in id
+    assert t0._id[0] == 1  # ndim used in id
     assert isinstance(t0, BaseTime)
     with pytest.raises(AssertionError):
         # Cannot create sub system for 1D system

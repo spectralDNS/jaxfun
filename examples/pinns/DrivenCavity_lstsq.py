@@ -45,8 +45,8 @@ wb = mesh.get_weights(N * N, 4 * N, domain="boundary", kind=kind)
 Ni = xyi.shape[0]
 Nb = xyb.shape[0]
 
-V = MLPSpace([16], dims=2, rank=1, name="V")  # Vector space for velocity
-Q = MLPSpace([12], dims=2, rank=0, name="Q")  # Scalar space for pressure
+V = MLPSpace([16], ndim=2, rank=1, name="V")  # Vector space for velocity
+Q = MLPSpace([12], ndim=2, rank=0, name="Q")  # Scalar space for pressure
 W = CartesianProduct(V, Q, name="W")
 
 up = FlaxFunction(W, name="up", rngs=nnx.Rngs(2001))

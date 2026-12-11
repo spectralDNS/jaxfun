@@ -8,7 +8,7 @@ from jaxfun.galerkin.forms import split, split_coeff
 
 def test_split_coeff_add_mul_jaxf_and_numbers():
     C = Chebyshev.Chebyshev(4)
-    # Use 1D space directly (TensorProduct expects dims>1 for sub-systems)
+    # Use 1D space directly (TensorProduct expects ndim>1 for sub-systems)
     v = TestFunction(C)
     u = TrialFunction(C)
     coeffs = jnp.arange(C.N)

@@ -90,7 +90,7 @@ class OrthogonalExpansion(nnx.Pytree):
     def from_jaxfunction(cls, u: JAXFunction) -> Self:
         """Return the JAXFunction `u` of a 1D space as an expansion in the
         space's orthogonal basis."""
-        if u.functionspace.dims != 1:
+        if u.functionspace.ndim != 1:
             raise NotImplementedError("Only 1D JAXFunctions can be converted")
         w = u.to_orthogonal()
         return cls(cast(Array, w.array), cast(OrthogonalSpace, w.functionspace))

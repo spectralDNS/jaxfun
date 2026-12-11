@@ -213,7 +213,7 @@ class TensorProductSpace:
         return self.basespaces[i]
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Return number of spatial dimensions."""
         return len(self)
 
@@ -261,7 +261,7 @@ class TensorProductSpace:
 
     @property
     def dim(self) -> int:
-        """Return total number of modes."""
+        """Return the dimension of the space, the number of basis functions."""
         return int(
             jnp.prod(
                 jnp.array([space.dim for space in self.basespaces], dtype=int),
@@ -271,7 +271,7 @@ class TensorProductSpace:
 
     @property
     def num_dofs(self) -> tuple[int, ...]:
-        """Return tuple of active degrees of freedom per axis."""
+        """Return the number of unknown coefficients per axis."""
         return tuple(space.num_dofs for space in self.basespaces)
 
     @property
@@ -1630,10 +1630,10 @@ def _transform_onto(
     """
     args = (time, *target.system.base_scalars())
     mesh = target.mesh()
-    points = (mesh,) if target.dims == 1 else cast(tuple[Array, ...], mesh)
+    points = (mesh,) if target.ndim == 1 else cast(tuple[Array, ...], mesh)
     uj = lambdify(args, expr)(0.0 if t is None else t, *cast(tuple[Array, ...], points))
     uj = jnp.broadcast_to(uj, target.num_quad_points)
-    if target.dims > 1:
+    if target.ndim > 1:
         uj = place(uj, cast(TensorProductSpace, target)._physical_sharding)
     if isinstance(target, DirectSum | DirectSumTPS):
         return target.from_orthogonal(target.orthogonal.forward(uj), t)

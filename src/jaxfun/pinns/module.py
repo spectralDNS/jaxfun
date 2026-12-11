@@ -248,11 +248,11 @@ class KANLayer(nnx.Module):
 
         # Select subsystem(s) for per-dimension mapping (input layer only).
         subsystems = (
-            [system.sub_system(i) if system else None for i in range(system.dims)]
-            if (not hidden and system and system.dims > 1)
+            [system.sub_system(i) if system else None for i in range(system.ndim)]
+            if (not hidden and system and system.ndim > 1)
             else [system]
         )
-        if system and in_features > system.dims and not hidden:
+        if system and in_features > system.ndim and not hidden:
             # Transient extra coordinate has no subsystem mapping.
             subsystems += [None]
 
@@ -665,9 +665,9 @@ class SpectralModule(BaseModule):
         return self.space.dim
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimensionality of the basespace."""
-        return self.space.dims
+        return self.space.ndim
 
     def __call__(self, x: Array) -> Array:
         """Evaluate spectral expansion at coordinates.
@@ -945,7 +945,7 @@ class FlaxFunction(Function):
     """Symbolic wrapper for a neural/spectral module bound to coordinates.
 
     Creates a SymPy Function carrying:
-      * functionspace (metadata + dims/rank)
+      * functionspace (metadata + ndim/rank)
       * module (the nnx.Module used for evaluation)
       * symbolic arguments (coordinates, optional time, space name)
 
@@ -1091,7 +1091,7 @@ class FlaxFunction(Function):
                     argument=ArgumentTag.JAXFUNC,
                 )(*args)  # ty:ignore[call-non-callable]
                 * b[i]
-                for i in range(V.dims)
+                for i in range(V.ndim)
             )
         raise NotImplementedError(
             "FlaxFunction.doit() is not defined for mixed CartesianTensorProductSpace "
@@ -1162,10 +1162,10 @@ class FlaxFunction(Function):
         """Map computational coordinates to Cartesian physical domain.
 
         Args:
-            xs: Computational coordinates (N, dims).
+            xs: Computational coordinates (N, ndim).
 
         Returns:
-            Physical coordinates (N, dims).
+            Physical coordinates (N, ndim).
         """
         system = self.functionspace.system
         rv = system.position_vector(False)

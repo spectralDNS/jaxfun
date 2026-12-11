@@ -794,15 +794,15 @@ def test_inner_sums_terms_of_different_kinds(case: str, bilinear: bool) -> None:
     assert jnp.allclose(got, expected, atol=ulp(1000)), jnp.abs(got - expected).max()
 
 
-@pytest.mark.parametrize("dims", (1, 2))
-def test_linear_form_keeps_its_sign_beside_a_jaxfunction(dims: int) -> None:
+@pytest.mark.parametrize("ndim", (1, 2))
+def test_linear_form_keeps_its_sign_beside_a_jaxfunction(ndim: int) -> None:
     """A term linear in a JAXFunction must not flip the plain terms beside it.
 
     It is filed with the bilinear forms and contracted to a vector, and the
     plain linear terms used to be negated as if moved across the equation. In a
     system both move to the right-hand side, so they must agree there too.
     """
-    if dims == 1:
+    if ndim == 1:
         V = Legendre(8, name="Ls")
         (x,) = V.system.base_scalars()
         g = JAXFunction(x, V)
@@ -822,11 +822,11 @@ def test_linear_form_keeps_its_sign_beside_a_jaxfunction(dims: int) -> None:
     assert jnp.allclose(cast(Array, b), expected, atol=ulp(1000))
 
 
-@pytest.mark.parametrize("dims", (1, 2))
-def test_project_and_forward_refuse_a_boundary_lifting(dims: int) -> None:
+@pytest.mark.parametrize("ndim", (1, 2))
+def test_project_and_forward_refuse_a_boundary_lifting(ndim: int) -> None:
     """Neither a projection nor a forward transform knows about a lifting."""
     D = FunctionSpace(6, Legendre, bcs={"left": {"D": 0}, "right": {"D": 1}})
-    V = D if dims == 1 else TensorProduct(D, Legendre(6))
+    V = D if ndim == 1 else TensorProduct(D, Legendre(6))
     with pytest.raises(ValueError, match="get_orthogonal"):
         project(V.system.base_scalars()[0], V)
     with pytest.raises(TypeError, match="get_orthogonal"):

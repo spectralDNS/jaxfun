@@ -34,7 +34,7 @@ def base_scalars():
 
 @pytest.fixture
 def flax_func():
-    mlp = MLPSpace(4, dims=2, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=2, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     return u
 
@@ -68,7 +68,7 @@ def test_get_flaxfunctions_single(flax_func):
 
 
 def test_get_flaxfunctions_multiple(flax_func):
-    mlp2 = MLPSpace(4, dims=2, rank=0, name="MLP2")
+    mlp2 = MLPSpace(4, ndim=2, rank=0, name="MLP2")
     v = FlaxFunction(mlp2, "v").doit()
     expr = flax_func * v
     funcs = get_flaxfunctions(expr)
@@ -161,7 +161,7 @@ def test_lsqr_vector_equation(flax_func):
 
 def test_lsqr_vector_equation_with_target():
     # Test Loss with vector equations
-    mlp = MLPSpace([4, 4], dims=2, rank=1, name="MLP")
+    mlp = MLPSpace([4, 4], ndim=2, rank=1, name="MLP")
     u = FlaxFunction(mlp, "u")
     pts = jnp.array([[1.0, 2.0], [3.0, 4.0]])
     lsqr = Loss((u, pts, u(pts), jnp.array([1.0, 1.0])))
@@ -554,7 +554,7 @@ def test_get_fn_raises_on_undoit_derivative_of_wrapped_flaxfunction(flax_func):
 
 
 def test_loss_with_vector_equation_and_array_target():
-    mlp = MLPSpace([4, 4], dims=2, rank=1, name="MLP")
+    mlp = MLPSpace([4, 4], ndim=2, rank=1, name="MLP")
     u = FlaxFunction(mlp, "u")
     pts = jnp.array([[1.0, 2.0], [3.0, 4.0]])
     target = jnp.array([[1.0, 2.0], [3.0, 4.0]])
@@ -563,7 +563,7 @@ def test_loss_with_vector_equation_and_array_target():
 
 
 def test_loss_with_scalar_target():
-    mlp = MLPSpace([4, 4], dims=2, rank=1, name="MLP")
+    mlp = MLPSpace([4, 4], ndim=2, rank=1, name="MLP")
     u = FlaxFunction(mlp, "u")
     pts = jnp.array([[1.0, 2.0], [3.0, 4.0]])
     lsqr = Loss((u, pts, 5.0))
@@ -591,7 +591,7 @@ def test_get_testfunction_none(base_scalars):
 
 def test_residual_vpinn_initialization():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     x_sym = V.system.x
@@ -612,7 +612,7 @@ def test_residual_vpinn_raises_without_testfunction(flax_func):
 
 def test_residual_vpinn_loss():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     xj = jnp.linspace(-1, 1, 10)[:, None]
@@ -626,7 +626,7 @@ def test_residual_vpinn_loss():
 
 def test_residual_vpinn_call():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     xj = jnp.linspace(-1, 1, 10)[:, None]
@@ -640,7 +640,7 @@ def test_residual_vpinn_call():
 
 def test_loss_with_vpinn():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     x_sym = V.system.x
@@ -656,7 +656,7 @@ def test_loss_with_vpinn():
 
 def test_residual_with_no_flaxfunctions_in_equation():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     x_sym = V.system.x
     xj = jnp.linspace(-1, 1, 10)[:, None]
@@ -669,7 +669,7 @@ def test_residual_with_no_flaxfunctions_in_equation():
 
 def test_evaluate_with_testfunction_raises():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     xj = jnp.linspace(-1, 1, 10)[:, None]
@@ -680,7 +680,7 @@ def test_evaluate_with_testfunction_raises():
 
 def test_residual_vpinn_with_target_expr():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     x_sym = V.system.x
@@ -693,7 +693,7 @@ def test_residual_vpinn_with_target_expr():
 
 def test_residual_vpinn_target_dict():
     V = FunctionSpace(5, Legendre.Legendre, name="V")
-    mlp = MLPSpace(4, dims=1, rank=0, name="MLP")
+    mlp = MLPSpace(4, ndim=1, rank=0, name="MLP")
     u = FlaxFunction(mlp, "u")
     v = TestFunction(V)
     x_sym = V.system.x

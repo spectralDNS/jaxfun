@@ -70,6 +70,13 @@ def test_composite_and_mass_matrix(space):
     assert M.shape == (C.dim, C.dim)
 
 
+def test_directsum_dim_counts_the_lifting_and_num_dofs_the_unknowns():
+    D = FunctionSpace(8, Chebyshev.Chebyshev, bcs={"left": {"D": 1}, "right": {"D": 2}})
+    assert isinstance(D, DirectSum)
+    assert D.dim == 8
+    assert D.num_dofs == 6
+
+
 @pytest.mark.parametrize(
     "space", (Legendre.Legendre, Chebyshev.Chebyshev, ChebyshevU.ChebyshevU)
 )

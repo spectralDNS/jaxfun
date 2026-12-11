@@ -602,8 +602,6 @@ class Composite(OrthogonalSpace):
 
     @property
     def dim(self) -> int:
-        """Return dimension of composite space, one function per mode the
-        boundary conditions leave free."""
         return self.N - self.bcs.num_bcs()
 
     def get_homogeneous(self) -> Composite:
@@ -752,7 +750,7 @@ def _lambdify_bnd_vals(
 class BCGeneric(Composite):
     """Basis spanning only boundary-constraint enforcing functions.
 
-    All degrees of freedom correspond to boundary modes; num_dofs == 0.
+    The coefficients are fixed by the boundary data, so num_dofs == 0.
     Used to construct direct sums (solution space ⊕ boundary lift space).
     Keyword arguments `**kw` go to the orthogonal basis, as for `Composite`.
     """
@@ -792,12 +790,10 @@ class BCGeneric(Composite):
 
     @property
     def dim(self) -> int:
-        """Return dimension, one lifting function per boundary condition."""
         return self.bcs.num_bcs()
 
     @property
     def num_dofs(self) -> int:
-        """Return number of free DOFs (always zero for pure BC basis)."""
         return 0
 
     def bnd_vals(self, t: float | Array | None = None) -> Array:
@@ -903,7 +899,7 @@ class DirectSum:
     Attributes:
         basespaces: [a, b]
         bcs: BoundaryConditions reference.
-        num_dofs: Free DOFs (from Composite part).
+        num_dofs: Number of unknown coefficients.
         composition: Pretty direct sum name (e.g. "V_0⊕V_b").
     """
 
@@ -932,7 +928,7 @@ class DirectSum:
         self.num_quad_points = a.num_quad_points
         self.get_orthogonal = a.get_orthogonal
         self.get_testspace = a.get_testspace
-        self.dims = a.dims
+        self.ndim = a.ndim
         self.rank = a.rank
         self.domain = a.domain
         self.leaf: CartesianProductSpace | None = None
@@ -973,12 +969,12 @@ class DirectSum:
 
     @property
     def dim(self) -> int:
-        """Return dimension of unknown (homogeneous) part only."""
-        return self[0].dim
+        """Return the dimension of the space, the number of basis functions."""
+        return self[0].dim + self[1].dim
 
     @property
     def num_dofs(self) -> int:
-        """Return free degrees of freedom (Composite part)."""
+        """Return the number of unknown coefficients."""
         return self[0].num_dofs
 
     def to_orthogonal(self, c: Array, t: float | Array | None = None) -> Array:
@@ -1205,7 +1201,6 @@ class PGComposite(_TestSpace, Composite):
 
     @property
     def dim(self) -> int:
-        """Return dimension of the test space, one function per trial function."""
         return self.N - self.num_trial_bcs
 
     def _default_stencil(self) -> dict:

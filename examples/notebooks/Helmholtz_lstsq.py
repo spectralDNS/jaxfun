@@ -88,14 +88,14 @@ def _(mo):
 
 @app.cell
 def _(MLPSpace):
-    V = MLPSpace([16], dims=1, name="V")
+    V = MLPSpace([16], ndim=1, name="V")
     return (V,)
 
 
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    It is possible to use several hidden layers, for example by choosing `V = MLPSpace([8, 8, 8], dims=1)`.
+    It is possible to use several hidden layers, for example by choosing `V = MLPSpace([8, 8, 8], ndim=1)`.
 
     The MLP function space is subsequently used to create a trial function for the neural network. The function `v` below holds all the unknown weights in the MLP.
     """)

@@ -886,9 +886,9 @@ def _(mo):
 def _(display):
     from jaxfun.pinns import FlaxFunction, MLPSpace
 
-    M1 = MLPSpace([20], dims=1, rank=0, name="M_1")
-    M2 = MLPSpace([20], dims=2, rank=0, name="M_2")
-    M3 = MLPSpace([20], dims=2, rank=1, name="M_3")
+    M1 = MLPSpace([20], ndim=1, rank=0, name="M_1")
+    M2 = MLPSpace([20], ndim=2, rank=0, name="M_2")
+    M3 = MLPSpace([20], ndim=2, rank=1, name="M_3")
 
     def _():
         a = FlaxFunction(M1, name="a")

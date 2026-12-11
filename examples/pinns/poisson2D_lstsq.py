@@ -20,7 +20,7 @@ from jaxfun.utils.common import ulp
 print("JAX running on", jax.devices()[0].platform.upper())
 
 # V = PirateSpace(
-#    [20], dims=2, rank=0, name="V", act_fun=nnx.tanh, act_fun_hidden=nnx.swish
+#    [20], ndim=2, rank=0, name="V", act_fun=nnx.tanh, act_fun_hidden=nnx.swish
 # )
 C = FunctionSpace(10, Chebyshev, domain=(-1, 1), name="C")
 V = TensorProduct(C, C, name="V")

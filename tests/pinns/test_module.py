@@ -37,7 +37,7 @@ def test_mlp_forward_and_dim_with_mlpspace():
     rngs = nnx.Rngs(0)
     V = MLPSpace(
         hidden_size=[8, 4],
-        dims=2,
+        ndim=2,
         rank=0,
         transient=False,
         act_fun=nnx.tanh,
@@ -76,7 +76,7 @@ def test_piratenet_forward_shape_with_piratespace():
     rngs = nnx.Rngs(0)
     V = PirateSpace(
         hidden_size=[4],
-        dims=2,
+        ndim=2,
         rank=0,
         transient=False,
         act_fun=nnx.tanh,
@@ -118,7 +118,7 @@ def test_spectralmodule_2d_forward_and_dim_with_tensor_product():
 def test_flaxfunction_builds_mlp_and_call():
     rngs = nnx.Rngs(0)
     V = MLPSpace(
-        hidden_size=[4], dims=2, rank=0, transient=False, act_fun=nnx.tanh, name="MLP"
+        hidden_size=[4], ndim=2, rank=0, transient=False, act_fun=nnx.tanh, name="MLP"
     )
     f = FlaxFunction(V, "u", rngs=rngs)
 
@@ -147,7 +147,7 @@ def test_flaxfunction_builds_spectral_and_call_legendre():
 
 def test_comp_stacks_multiple_flaxfunctions():
     rngs = nnx.Rngs(0)
-    V1 = MLPSpace(hidden_size=[4], dims=2, rank=0, name="MLP")
+    V1 = MLPSpace(hidden_size=[4], ndim=2, rank=0, name="MLP")
     f1 = FlaxFunction(V1, "u", rngs=rngs)
 
     V2 = Legendre.Legendre(3)
@@ -165,5 +165,5 @@ def test_comp_stacks_multiple_flaxfunctions():
 
 
 def test_flaxfunction_latex_of_power():
-    f = FlaxFunction(MLPSpace([2], dims=1, rank=0, name="M"), "u")
+    f = FlaxFunction(MLPSpace([2], ndim=1, rank=0, name="M"), "u")
     assert sp.latex(f**2) == r"\left(u(x; M)\right)^{2}"

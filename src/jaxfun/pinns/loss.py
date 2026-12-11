@@ -580,7 +580,7 @@ def process_input(*fs, residuals=None) -> tuple[Residual | ResidualVPINN, ...]:
         res = ResidualVPINN if get_testfunction(f0) is not None else Residual
         if f0.is_Vector:  # Vector equation
             sys = get_system(f0)
-            for i in range(sys.dims):
+            for i in range(sys.ndim):
                 bt = sys.get_contravariant_basis_vector(i)
                 g = (Dot(f0, bt),) + (f1,)
                 if len(f) > 2:
@@ -688,7 +688,7 @@ class Loss:
             >>> from jaxfun.operators import Div, Grad
             >>> from jaxfun.pinns.loss import Loss
             >>> from jaxfun.pinns.module import MLPSpace, FlaxFunction
-            >>> V = MLPSpace([8, 8], dims=1, rank=0, name="V")
+            >>> V = MLPSpace([8, 8], ndim=1, rank=0, name="V")
             >>> u = FlaxFunction(V, name="u")
             >>> eq = Div(Grad(u)) + 2
             >>> xj = jnp.linspace(-1, 1, 10)[:, None]

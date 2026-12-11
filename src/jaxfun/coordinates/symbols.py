@@ -79,7 +79,7 @@ class BaseTime(Symbol):
     interchangeable under substitution and collapse in a set. Only `_id`
     distinguishes them, and it is not a claim that the axes differ: it is the
     position time occupies among a system's variables, `base_scalars() +
-    (base_time(),)`, so it is `sys.dims` -- one past the last spatial index.
+    (base_time(),)`, so it is `sys.ndim` -- one past the last spatial index.
     `jaxfun.pinns.loss` reads it as an axis index into a Jacobian. Drop the
     system from here once that index comes from the variable list instead.
 
@@ -93,7 +93,7 @@ class BaseTime(Symbol):
     """
 
     def __new__(cls, sys: CoordSys) -> Self:
-        index: int = _sympify(sys.dims)
+        index: int = _sympify(sys.ndim)
         # `Symbol.__new__` is memoized on the name alone, and every time symbol
         # is named "t", so it would hand back one shared object for every
         # system -- and `_id` below, being set after construction, would then

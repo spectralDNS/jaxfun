@@ -17,6 +17,8 @@ Note that the suite runs in float32 unless `--float64` is given, so tolerances
 here are chosen well above single-precision round-off.
 """
 
+import math
+
 import jax
 import jax.numpy as jnp
 import pytest
@@ -153,7 +155,8 @@ def test_constraint_equation_is_classified_and_split() -> None:
     assert "v" in str(constraint.linear_expr)
     assert "u" not in str(constraint.linear_expr)
     # Square in its own field, over its own test space.
-    assert constraint.operator.shape == (V.dim, V.dim)
+    nv, nu = math.prod(V.num_dofs), math.prod(U.num_dofs)
+    assert constraint.operator.shape == (nv, nv)
     # The inhomogeneous wall value lifts into a forcing vector.
     assert constraint.forcing is not None
 
@@ -165,13 +168,13 @@ def test_constraint_equation_is_classified_and_split() -> None:
     ((coupling, _, _),) = constraint._couplings
     (slot,) = constraint._coupling_slots
     assert slot == 0  # u is the field of equation 0
-    assert coupling.shape == (V.dim, U.dim)
+    assert coupling.shape == (nv, nu)
 
     # The transported equation's `b*v` term is the same story, the other way.
     ((coupling, _, _),) = integrator.integrators[0]._couplings
     (slot,) = integrator.integrators[0]._coupling_slots
     assert slot == 1
-    assert coupling.shape == (U.dim, V.dim)
+    assert coupling.shape == (nu, nv)
 
 
 def test_nonlinear_constraint_coupling_stays_pointwise() -> None:

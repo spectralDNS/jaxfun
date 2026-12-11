@@ -148,7 +148,7 @@ def test_lifting_attains_the_prescribed_boundary_values(case: str) -> None:
     T, ue = CASES[case]()
     c = jnp.zeros(tuple(s.dim for s in T.get_homogeneous().basespaces))
 
-    dims = len(T.basespaces)
+    ndim = len(T.basespaces)
     interior = jnp.linspace(-0.7, 0.7, 5)
     exact = lambdify(T.system.base_scalars(), ue)
 
@@ -161,12 +161,12 @@ def test_lifting_attains_the_prescribed_boundary_values(case: str) -> None:
             pts = jnp.stack(
                 [
                     jnp.full_like(interior, wall) if i == axis else interior
-                    for i in range(dims)
+                    for i in range(ndim)
                 ],
                 axis=-1,
             )
             got = T.evaluate(pts, c)
-            expected = exact(*[pts[:, i] for i in range(dims)])
+            expected = exact(*[pts[:, i] for i in range(ndim)])
             scale = float(jnp.abs(jnp.asarray(expected)).max())
             assert jnp.allclose(got, expected, atol=1e-5 * max(scale, 1.0)), (
                 f"{case}: axis {axis} wall {wall}"

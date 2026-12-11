@@ -140,13 +140,13 @@ class NonlinearCompiler:
             )
             if sum(derivative_counts) == 0:
                 raise ValueError("Derivative order is zero in all spatial coordinates")
-            if space.dims == 1:
+            if space.ndim == 1:
                 derivative_order = int(derivative_counts[0])
             else:
                 derivative_order = derivative_counts
 
         target = self.context.functionspace
-        if space.dims == target.dims and not _shares_quadrature(space, target):
+        if space.ndim == target.ndim and not _shares_quadrature(space, target):
 
             def evaluate_foreign(
                 _cache: NodeValueCache,
@@ -322,7 +322,7 @@ class NonlinearCompiler:
 
 def _axes(space: ScalarSpaceType) -> tuple[OrthogonalSpace, ...]:
     """Return the 1D orthogonal space of each axis of `space`."""
-    axes = (space,) if space.dims == 1 else tuple(space)  # ty: ignore[invalid-argument-type]
+    axes = (space,) if space.ndim == 1 else tuple(space)  # ty: ignore[invalid-argument-type]
     return tuple(axis.orthogonal for axis in axes)  # ty: ignore[unresolved-attribute]
 
 
@@ -369,7 +369,7 @@ def _evaluate_on_mesh(
     k = (k,) * len(axes) if isinstance(k, int) else k
     counts = cast(
         tuple[int | None, ...],
-        (N,) if space.dims == 1 else ((None,) * space.dims if N is None else N),
+        (N,) if space.ndim == 1 else ((None,) * space.ndim if N is None else N),
     )
     c = space.to_orthogonal(c)
     for ax, (s, t) in enumerate(zip(axes, points, strict=True)):

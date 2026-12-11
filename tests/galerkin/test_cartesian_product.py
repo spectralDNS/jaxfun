@@ -86,11 +86,19 @@ def test_heterogeneous_space_properties():
     assert isinstance(W, CartesianTensorProductSpace)
     assert not isinstance(W, VectorTensorProductSpace)
     assert W.rank == RankTag.NONE
-    assert W.dims == 2
+    assert W.ndim == 2
     assert W.num_components == 2
     assert W.dim == T0.dim + T1.dim
     assert W.block_sizes == (T0.dim, T1.dim)
     assert W.num_dofs == (T0.num_dofs, T1.num_dofs)
+
+
+def test_block_sizes_count_the_unknowns_of_inhomogeneous_components():
+    D = FunctionSpace(6, Chebyshev.Chebyshev, bcs={"left": {"D": 1}, "right": {"D": 0}})
+    P = FunctionSpace(5, Legendre.Legendre)
+    W = CartesianProduct(D, P)
+    assert W.dim == 6 + 5
+    assert W.block_sizes == (4, 5)
 
 
 def test_heterogeneous_space_flatten():
@@ -371,7 +379,7 @@ def test_forward_backward_roundtrip():
 # ===========================================================================
 #
 # These tests cover CartesianProduct of OrthogonalSpace (or DirectSum)
-# components, which produces a CartesianProductSpace (dims=1), and the
+# components, which produces a CartesianProductSpace (ndim=1), and the
 # corresponding BlockMatrix assembled by inner().
 #
 # API note: like the ND case, each inner() call handles one
@@ -402,7 +410,7 @@ def test_1d_cartesian_product_space_properties():
     C, L0, L1 = _1d_two_component_space(N)
     assert isinstance(C, CartesianProductSpace)
     assert not isinstance(C, CartesianTensorProductSpace)
-    assert C.dims == 1
+    assert C.ndim == 1
     assert C.rank == RankTag.NONE
     assert C.num_components == 2
     assert C.dim == L0.dim + L1.dim

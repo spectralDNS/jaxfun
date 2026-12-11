@@ -210,7 +210,7 @@ def _get_computational_function(
         SymPy Expr representing assembled test/trial function.
     """
     base_scalars = V.system.base_scalars()
-    offset = V.dims if arg == "trial" else 0
+    offset = V.ndim if arg == "trial" else 0
     if isinstance(V, OrthogonalSpace):
         assert base_scalars[0].is_Symbol
         return get_BasisFunction(
@@ -596,7 +596,7 @@ class TrialFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                                 local_index=getattr(a, "_id", [0])[0],
                                 global_index=getattr(Vi, "global_index", 0),
                                 rank=RankTag.VECTOR,
-                                offset=fspace.dims,
+                                offset=fspace.ndim,
                                 functionspace=v,
                                 argument=ArgumentTag.TRIAL,
                                 arg=a,
@@ -1173,9 +1173,9 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         return self.functionspace.num_dofs
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Number of spatial dimensions."""
-        return self.functionspace.dims
+        return self.functionspace.ndim
 
     def _value_at(self, coordinates: Sequence[sp.Expr]) -> sp.Expr:
         """Return the value at a point, as a SymPy number (vector for a vector
@@ -1187,7 +1187,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
                 "u(points) at computational coordinates instead"
             )
         point = jnp.array([[float(c) for c in coordinates]])
-        values = self(point[0, 0] if V.dims == 1 else point)
+        values = self(point[0, 0] if V.ndim == 1 else point)
         values = jnp.ravel(values)
         numbers = [
             sp.Float(float(v)) if not jnp.iscomplexobj(v) else sp.sympify(complex(v))
@@ -1217,7 +1217,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
 
         if hints.get("linear", True):
             trial = TrialFunction(V).doit()
-            offset = 1 if isinstance(V, OrthogonalSpace) else V.dims
+            offset = 1 if isinstance(V, OrthogonalSpace) else V.ndim
             local_indices = slice(offset, 2 * offset)
             global_index = 0
             hat = f"\\hat{{{self.name}}}"
@@ -1309,7 +1309,7 @@ class JAXFunction[SpaceT: FunctionSpaceType](ExpansionFunction[SpaceT]):
         """
         from .expansion import OrthogonalExpansion
 
-        if self.functionspace.dims != 1:
+        if self.functionspace.ndim != 1:
             raise ValueError("Only 1D spaces supported for expansion")
 
         return OrthogonalExpansion.from_jaxfunction(self)

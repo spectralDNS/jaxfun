@@ -142,7 +142,7 @@ def _():
 
     from jaxfun.pinns.nnspaces import MLPSpace
 
-    V = MLPSpace(64, dims=1, transient=False, rank=0, name="V", act_fun=nnx.softmax)
+    V = MLPSpace(64, ndim=1, transient=False, rank=0, name="V", act_fun=nnx.softmax)
     x = V.system.x
     t = sp.Symbol("t", real=True)
     return V, nnx, sp, t, x

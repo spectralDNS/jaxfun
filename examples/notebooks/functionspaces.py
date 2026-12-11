@@ -31,7 +31,7 @@ def _(mo):
     A_{jk} = (\mathcal{L} \phi_k, \psi_j)_\omega, \qquad b_j = (f, \psi_j)_\omega.
     $$
 
-    The functions $\phi_k$ are the *trial functions*, and they span the *trial space*. The functions $\psi_j$ are the *test functions*, and they span the *test space*. When the two spaces are the same, the method is a Galerkin method. In Jaxfun, `TrialFunction` and `TestFunction` are placeholders for $\phi_k$ and $\psi_j$, and `inner` computes the matrix $A$ and the vector $b$.
+    The functions $\phi_k$ are the *trial functions*, and they span the *trial space*. The functions $\psi_j$ are the *test functions*, and they span the *test space*. When the two spaces are the same, the method is a Galerkin method, even if the test functions $\psi_j$ differ from the trial functions $\phi_j$: only the space they span matters. Otherwise it is a Petrov-Galerkin method. In Jaxfun, `TrialFunction` and `TestFunction` are placeholders for $\phi_k$ and $\psi_j$, and `inner` computes the matrix $A$ and the vector $b$.
 
     How fast $A \hat{u} = b$ can be solved depends on how many of the entries $A_{jk}$ are zero. The basis functions in this notebook are polynomials, and with a good choice of trial and test functions the matrices are *banded*: only a few diagonals are nonzero. A banded system of size $N$ is solved in $\mathcal{O}(N)$ operations, against $\mathcal{O}(N^3)$ for a dense one.
     """)
@@ -132,13 +132,13 @@ def _(mo):
     \phi_k(x) = \sum_{j} s_j(k) \, T_{k+j}(x), \quad k = 0, 1, \ldots, N-b-1,
     $$
 
-    where $b$ is the number of boundary conditions. The coefficients $s_j(k)$ are called the *stencil*, and Jaxfun computes them automatically from the boundary conditions, which are given as a dictionary. Each end of the domain, `"left"` and `"right"`, gets a dictionary of conditions:
+    where $b$ is the number of boundary conditions. Note that $j$ is a shift, not a column index: $s_j(k)$ is the coefficient of $T_{k+j}$ in $\phi_k$, and in the stencil matrix $S$ shown below it is the entry $S_{k, k+j}$, on the $j$'th diagonal above the main one. The coefficients $s_j(k)$ are called the *stencil*, and Jaxfun computes them automatically from the boundary conditions, which are given as a dictionary. Each end of the domain, `"left"` and `"right"`, gets a dictionary of conditions:
 
     * `"D"`: Dirichlet, the value $u$,
     * `"N"`: Neumann, the derivative $u'$, and `"N2"`, `"N3"`, ... for higher derivatives,
     * `"R"`: Robin, $u + \alpha u'$, given as the tuple `(alpha, value)`.
 
-    With homogeneous Dirichlet conditions $u(\pm 1) = 0$ the stencil is the famous $\phi_k = T_k - T_{k+2}$. `stencil.rule` holds $s_j(n)$ as a function of the row $n$:
+    With homogeneous Dirichlet conditions $u(\pm 1) = 0$ the stencil is the famous $\phi_k = T_k - T_{k+2}$. `stencil.rule` is a dictionary. Each key is a shift $j$, and its value is the coefficient $s_j(n)$, an expression in the row $n$. The rule `{0: 1, 2: -1}` below thus reads $\phi_n = 1 \cdot T_{n+0} - 1 \cdot T_{n+2}$:
     """)
     return
 
@@ -238,7 +238,7 @@ def _(mo):
     mo.md(r"""
     ## Functions in a space
 
-    A function in a space is given by its coefficients. `project` computes the coefficients of a SymPy expression, here $u(x) = (1 - x^2) e^{x}$ in the Dirichlet space. The coordinate $x$ belongs to the coordinate system of the space, and is found with `base_scalars()`:
+    A function in a space is given by its coefficients. `project` computes the coefficients of a SymPy expression, here $u(x) = (1 - x^2) e^{x}$ in the Dirichlet space. The coordinate $x$ belongs to the coordinate system of the space, and is found with `base_scalars()`. All the 1D spaces in this notebook use the same Cartesian coordinate system, `R1`, so this $x$ is used for all of them. The 2D spaces below have their own system, `R2`, with the coordinates $x$ and $y$:
     """)
     return
 
@@ -304,20 +304,19 @@ def _(mo):
 
 
 @app.cell
-def _(Chebyshev, FunctionSpace, dirichlet, sp):
+def _(Chebyshev, dirichlet, FunctionSpace, sp, x):
     N = 20
     VD = FunctionSpace(N, Chebyshev.Chebyshev, bcs=dirichlet, name="V")
-    (xd,) = VD.system.base_scalars()
-    ud = sp.sin(sp.pi * xd)
-    f = sp.pi**2 * sp.sin(sp.pi * xd)
-    return N, VD, f, ud, xd
+    ud = sp.sin(sp.pi * x)
+    f = sp.pi**2 * sp.sin(sp.pi * x)
+    return N, VD, f, ud
 
 
 @app.cell
-def _(TestFunction, TrialFunction, VD, f, inner, xd):
+def _(TestFunction, TrialFunction, VD, f, inner, x):
     u = TrialFunction(VD)
     v = TestFunction(VD)
-    A_G, b_G = inner(v, u.diff(xd, 2) + f, sparse=True, kind="system")
+    A_G, b_G = inner(v, u.diff(x, 2) + f, sparse=True, kind="system")
     u_G = A_G.solve(b_G)
     print(A_G.offsets)
     return A_G, u, u_G
@@ -332,8 +331,8 @@ def _(mo):
 
 
 @app.cell
-def _(VD, jnp, lambdify, u_G, ud, xd):
-    print(jnp.abs(VD.backward(u_G) - lambdify(xd, ud)(VD.mesh())).max())
+def _(VD, jnp, lambdify, u_G, ud, x):
+    print(jnp.abs(VD.backward(u_G) - lambdify(x, ud)(VD.mesh())).max())
     return
 
 
@@ -342,6 +341,43 @@ def _(mo):
     mo.md(r"""
     The matrix above is not sparse. Its nonzero diagonals have offsets $0, 2, 4, \ldots$: everything above the diagonal is filled (every other diagonal, by symmetry). This is a well known property of Chebyshev polynomials. The weight $1/\sqrt{1-x^2}$ does not work well with the Galerkin test functions $\phi_j$, and for an $N \times N$ system the cost of the solve grows like $N^2$ or worse.
 
+    ### Inhomogeneous boundary conditions
+
+    The same equation with the boundary conditions $u(-1) = 0$ and $u'(1) = -\pi$ has the same solution, $\sin(\pi x)$. The conditions go into the `bcs` dictionary, and since $u'(1) \ne 0$, `FunctionSpace` returns a `DirectSum` with a lifting, as described above. The code is otherwise the same. The lifting is known, so its contribution moves to the right hand side, which `kind="system"` returns as $b$:
+    """)
+    return
+
+
+@app.cell
+def _(Chebyshev, FunctionSpace, inner, N, sp, TestFunction, TrialFunction, x):
+    mixed = {"left": {"D": 0}, "right": {"N": -sp.pi}}
+    VM = FunctionSpace(N, Chebyshev.Chebyshev, bcs=mixed, name="VM")
+    um = TrialFunction(VM)
+    vm = TestFunction(VM)
+    fm = sp.pi**2 * sp.sin(sp.pi * x)
+    A_M, b_M = inner(vm, um.diff(x, 2) + fm, sparse=True, kind="system")
+    u_M = A_M.solve(b_M)
+    return VM, u_M
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
+    The solution is again accurate, close to machine precision:
+    """)
+    return
+
+
+@app.cell
+def _(VM, jnp, lambdify, sp, u_M, x):
+    XM = jnp.linspace(-1, 1, 101)
+    print(jnp.abs(VM.evaluate(XM, u_M) - lambdify(x, sp.sin(sp.pi * x))(XM)).max())
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     ## Choosing the test functions
 
     The trial functions are fixed by the boundary conditions, but the test functions are ours to choose. `get_testspace(kind)` returns a test space for the trial space:
@@ -351,7 +387,7 @@ def _(mo):
     * `"GR"`, Galerkin-recombined: the Petrov-Galerkin functions, with the last few, those of too high degree, swapped for trial functions. The test space is then again the trial space, only with a different basis. So it is the Galerkin method, with the same solution, but with the sparsity of Petrov-Galerkin.
     * `"tau"`: the tau method, see below.
 
-    An important point: the solution depends only on the space spanned by the test functions, not on the particular basis. Changing the basis of the test space changes the rows of $A$ by a linear recombination, which changes the sparsity of the matrix, but not the solution. Here are the test spaces of the Dirichlet space:
+    An important point: the solution depends only on the space spanned by the test functions, not on the particular basis. Changing the basis of the test space changes the rows of $A$ by a linear recombination, which changes the sparsity of the matrix, but not the solution. This is why the Galerkin-recombined method is still a Galerkin method: its test functions are different from the trial functions, but they span the same space. Here are the test spaces of the Dirichlet space:
     """)
     return
 
@@ -372,9 +408,9 @@ def _(mo):
 
 
 @app.cell
-def _(TestFunction, VD, f, inner, u, xd):
+def _(TestFunction, VD, f, inner, u, x):
     vGR = TestFunction(VD.get_testspace("GR"))
-    A_GR, b_GR = inner(vGR, u.diff(xd, 2) + f, sparse=True)
+    A_GR, b_GR = inner(vGR, u.diff(x, 2) + f, sparse=True)
     u_GR = A_GR.solve(b_GR)
     print(A_GR.offsets)
     return A_GR, u_GR
@@ -432,9 +468,9 @@ def _(mo):
 
 
 @app.cell
-def _(TestFunction, VD, inner, u, xd):
+def _(TestFunction, VD, inner, u, x):
     v_gr = TestFunction(VD.get_testspace("GR"))
-    terms = {"-u''": -u.diff(xd, 2), "x u'": xd * u.diff(xd), "x^2 u": xd**2 * u}
+    terms = {"-u''": -u.diff(x, 2), "x u'": x * u.diff(x), "x^2 u": x**2 * u}
     for label, term in terms.items():
         print(f"{label:6s}", inner(v_gr, term, sparse=True).offsets)
     return
@@ -449,12 +485,12 @@ def _(mo):
 
 
 @app.cell
-def _(TestFunction, VD, inner, jnp, u, ud, xd):
+def _(TestFunction, VD, inner, jnp, u, ud, x):
     def solve_variable(kind):
         test = TestFunction(VD.get_testspace(kind))
 
         def L(w):
-            return -w.diff(xd, 2) + xd * w.diff(xd) + xd**2 * w
+            return -w.diff(x, 2) + x * w.diff(x) + x**2 * w
 
         A_var = inner(test, L(u), sparse=True)
         b_var = inner(test, L(ud))
@@ -517,12 +553,11 @@ def _(mo):
 
 
 @app.cell
-def _(Chebyshev, FunctionSpace, TestFunction, TrialFunction, dirichlet, inner):
+def _(Chebyshev, dirichlet, FunctionSpace, inner, TestFunction, TrialFunction, x):
     D8 = FunctionSpace(8, Chebyshev.Chebyshev, bcs=dirichlet, name="D8")
-    (x8,) = D8.system.base_scalars()
     u1 = TrialFunction(D8)
     v1 = TestFunction(D8.get_testspace("GR"))
-    S1 = inner(v1, -u1.diff(x8, 2), sparse=True)
+    S1 = inner(v1, -u1.diff(x, 2), sparse=True)
     M1 = inner(v1, u1, sparse=True)
     print(S1.todense())
     print(M1.todense().round(3))
@@ -736,9 +771,9 @@ def _(mo):
 
 
 @app.cell
-def _(Chebyshev, FunctionSpace, N, TestFunction, VD, inner, u, ud, xd):
+def _(Chebyshev, FunctionSpace, N, TestFunction, VD, inner, u, ud, x):
     def L_tau(w):
-        return -w.diff(xd, 2) + xd * w.diff(xd)
+        return -w.diff(x, 2) + x * w.diff(x)
 
     def solve_tau(W):
         v_tau = TestFunction(W)
@@ -771,11 +806,11 @@ def _(mo):
     mo.md(r"""
     ### Choosing the tau polynomials
 
-    The tau polynomials can be chosen freely with `tau_basis`: one pair `(S, k)` per boundary condition, meaning mode `k` (counted from the end if negative) of the orthogonal space `S`. `S` is a class of orthogonal spaces, like `ChebyshevU.ChebyshevU` for the Chebyshev polynomials of the second kind $U_k$, or a function that creates one, like `partial(Ultraspherical.Ultraspherical, lambda_=2)` for the ultraspherical polynomials $C^{(2)}_k$. Lanczos' method is `((Chebyshev.Chebyshev, -1), (Chebyshev.Chebyshev, -2))`, the default.
+    The tau polynomials are chosen with `tau_basis`: one pair `(S, k)` per boundary condition, meaning mode `k` (counted from the end if negative) of the orthogonal space `S`. `S` is a class of orthogonal spaces, like `ChebyshevU.ChebyshevU` for the Chebyshev polynomials of the second kind $U_k$, or a function that creates one, like `partial(Ultraspherical.Ultraspherical, lambda_=2)` for the ultraspherical polynomials $C^{(2)}_k$. Lanczos' method is `((Chebyshev.Chebyshev, -1), (Chebyshev.Chebyshev, -2))`, the default.
 
     One choice is special: it can be shown that with the tau polynomials $U_{N-2}$ and $U_{N-1}$ (`"U"` below), the tau method is identical to the Galerkin method for second-order equations with Dirichlet conditions. The two test spaces are the same, and the same as the trial space, which makes the method Galerkin (as opposed to Petrov-Galerkin where test and trial spaces differ).
 
-    Each choice is a different method, with a slightly different solution, but all of them converge spectrally fast. For this smooth solution they all reach machine precision with $N = 20$, and the matrices stay banded:
+    Each choice is a different method, with a slightly different solution, but all of them converge spectrally fast. For this smooth solution they all reach machine precision with $N = 20$, and the matrices stay banded. The tau polynomials must be the highest modes, though, one of degree $N - 1$ and one of degree $N - 2$ here. Lower modes, like $T_{N-4}$ and $T_{N-3}$, still give a solvable method, but its matrices are dense:
     """)
     return
 
@@ -787,15 +822,16 @@ def _(Chebyshev, ChebyshevU, Ultraspherical, partial):
         "Lanczos T": ((Chebyshev.Chebyshev, -1), (Chebyshev.Chebyshev, -2)),
         "U": ((ChebyshevU.ChebyshevU, -1), (ChebyshevU.ChebyshevU, -2)),
         "U and C2": ((ChebyshevU.ChebyshevU, -1), (C2, -2)),
+        "T, low": ((Chebyshev.Chebyshev, -3), (Chebyshev.Chebyshev, -4)),
     }
     return (tau_bases,)
 
 
 @app.cell
-def _(VD, jnp, lambdify, solve_tau, tau_bases, ud, xd):
+def _(VD, jnp, lambdify, solve_tau, tau_bases, ud, x):
     for name, basis in tau_bases.items():
         A_b, u_b = solve_tau(VD.get_testspace("tau", tau_basis=basis))
-        error = jnp.abs(VD.backward(u_b) - lambdify(xd, ud)(VD.mesh())).max()
+        error = jnp.abs(VD.backward(u_b) - lambdify(x, ud)(VD.mesh())).max()
         print(f"{name:10s} {A_b.offsets}  error {error:.1e}")
     return
 
@@ -810,7 +846,7 @@ def _(mo):
     * `inner(..., sparse=True, kind="system")` returns the sparse matrix and the right hand side of an equation, and `A.solve(b)` solves it with a sparse LU decomposition.
     * The test space decides the sparsity. Galerkin is dense above the diagonal for Chebyshev. Galerkin-recombined, `get_testspace("GR")`, gives the same solution with banded matrices, and so does Petrov-Galerkin for its own (slightly different) solution. Polynomial coefficients widen the band by their degree.
     * In 2D the matrix is a sum of Kronecker products of banded 1D matrices, solved with `method="lu"` (factored) or `method="kron"` (assembled sparse matrix).
-    * The tau method, `get_testspace("tau", tau_basis=...)`, gives banded matrices for any choice of tau polynomials.
+    * The tau method, `get_testspace("tau", tau_basis=...)`, gives banded matrices when the tau polynomials are the highest modes, of degree $N - b$ to $N - 1$, of any family.
     """)
     return
 

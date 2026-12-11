@@ -56,7 +56,7 @@ from .cartesianproductspace import (
     CartesianTensorProductSpace,
     VectorTensorProductSpace,
 )
-from .composite import BCGeneric, Composite, DirectSum
+from .composite import BCGeneric, Composite, DirectSum, Integrated
 from .forms import (
     _has_functionspace,
     _has_globalindex,
@@ -1570,6 +1570,12 @@ def inner_bilinear(
             z = v.matrices(i, (u, j), q=poly_scale, scale=scale.item())
             if z is not None:
                 return z
+        elif isinstance(u, Integrated):
+            # An orthogonal test space, whose real basis makes the matrix the
+            # transpose of the one with the roles swapped.
+            z = u.matrices(j, (v, i), q=poly_scale, scale=scale.item())
+            if z is not None:
+                return z.T
         z = vo.matrices(i, (uo, j), q=poly_scale, scale=scale.item())
 
     if z is None:

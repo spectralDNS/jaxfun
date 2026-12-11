@@ -80,7 +80,7 @@ ue = sp.sin(xi + sp.Rational(1, 2)) * sp.exp(sp.Rational(7, 10) * eta) + xi * et
 M = 16
 bcsx = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
 D0 = FunctionSpace(M, Legendre, bcsx, name="D0", fun_str="phi")
-D1 = FunctionSpace(M, Legendre).get_recombined("integrated", name="D1", fun_str="psi")
+D1 = FunctionSpace(M, Legendre).get_integrated(name="D1", fun_str="psi")
 T = TensorProduct(D0, D1, system=C, name="T")
 
 v = TestFunction(T, name="v")

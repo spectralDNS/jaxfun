@@ -23,7 +23,7 @@ from jaxfun.galerkin.cartesianproductspace import (
     VectorTensorProductSpace,
 )
 from jaxfun.galerkin.ChebyshevU import ChebyshevU
-from jaxfun.galerkin.composite import GalerkinRecombined, TauRecombined
+from jaxfun.galerkin.composite import GalerkinRecombined, PGComposite, TauRecombined
 from jaxfun.galerkin.inner import inner
 from jaxfun.galerkin.tensorproductspace import DirectSumTPS, TensorProductSpace
 from jaxfun.galerkin.Ultraspherical import Ultraspherical
@@ -52,20 +52,29 @@ def test_orthogonal_testspace_with_a_name_is_a_renamed_copy():
     assert W.system is F.system and W.N == F.N
 
 
-def test_jacobi_testspaces_but_galerkin_are_the_gr_basis():
+def test_jacobi_testspaces_of_order_one_but_galerkin_are_one_basis():
     L = Legendre.Legendre(8)
-    S = L.get_recombined("GR").S.todense()
-    for kind in ("PG", "GR", "tau"):
-        G = L.get_testspace(kind, tau_basis=TAU_BASIS)
-        assert isinstance(G, GalerkinRecombined)
-        assert jnp.array_equal(G.S.todense(), S)
+    S = L.get_testspace("GR", order=1).S.todense()
+    assert L.get_testspace("G", order=1) is L
+    for kind in ("PG", "tau"):
+        P = L.get_testspace(kind, tau_basis=TAU_BASIS, order=1)
+        assert isinstance(P, PGComposite) and P.dim == L.dim
+        assert jnp.array_equal(P.S.todense(), S)
 
 
 def test_tensorproduct_tau_testspace_with_an_orthogonal_axis():
     D = FunctionSpace(10, Legendre.Legendre, bcs=DD)
     P = TensorProduct(D, Legendre.Legendre(8)).get_testspace("tau")
     assert isinstance(P[0], TauRecombined)
-    assert isinstance(P[1], GalerkinRecombined)
+    assert isinstance(P[1], Legendre.Legendre)
+
+
+def test_tensorproduct_testspace_forwards_the_order():
+    T = TensorProduct(Fourier.Fourier(8), Chebyshev.Chebyshev(10))
+    assert T.get_testspace("GR") is T
+    P = T.get_testspace("GR", order=1)
+    assert isinstance(P[0], Fourier.Fourier)
+    assert isinstance(P[1], GalerkinRecombined) and P[1].dim == 10
 
 
 def test_orthogonal_testspace_rejects_scaling():
@@ -180,8 +189,11 @@ def test_cartesian_product_testspace_takes_each_component_testspace():
     P = C.get_testspace("GR")
     assert type(P) is CartesianProductSpace
     assert P.name == "C" and P.system is C.system
-    assert all(isinstance(s, GalerkinRecombined) for s in P)
+    assert isinstance(P[0], GalerkinRecombined)
+    assert isinstance(P[1], Chebyshev.Chebyshev)
     assert C.get_testspace("G") is C
+    P1 = C.get_testspace("GR", order=2)
+    assert all(isinstance(s, GalerkinRecombined) for s in P1)
 
 
 def test_cartesian_product_tau_testspace_takes_the_tau_basis():
@@ -205,6 +217,7 @@ def test_nested_cartesian_product_testspace_keeps_structure_and_rank():
     assert P.system is W.system
     for i, T in enumerate(P.flatten()):
         assert isinstance(T[0], Fourier.Fourier)
-        assert isinstance(T[1], GalerkinRecombined)
+        # The pressure-like component has no boundary conditions: order 0
+        assert isinstance(T[1], Chebyshev.Chebyshev if i == 2 else GalerkinRecombined)
         assert T.global_index == i and T.leaf is P
     assert W[0].get_testspace("G") is W[0]

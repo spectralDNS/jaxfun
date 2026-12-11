@@ -154,13 +154,16 @@ class CartesianBaseSpace(ABC):
         kind: TestSpaceKind | str = TestSpaceKind.GALERKIN,
         name: str | None = None,
         tau_basis: TauBasis | None = None,
+        order: int | None = None,
     ) -> Self:
         """Return the Cartesian product of every component's test space of `kind`.
 
         Each component contributes its own ``get_testspace(kind)``, nested
         Cartesian products included, and the product keeps its rank. It is this
         space itself when every component is its own test space and no `name`
-        is given.
+        is given. Components that need test spaces of different orders, such
+        as velocity and pressure, are tested by the `CartesianProduct` of their
+        own test spaces.
 
         Args:
             kind: Test space kind, e.g. ``"G"``, ``"PG"``, ``"GR"`` or ``"tau"``.
@@ -169,10 +172,14 @@ class CartesianBaseSpace(ABC):
                 test spaces.
             tau_basis: The tau polynomials of the ``"tau"`` test space, given
                 to every component. See `TauRecombined`.
+            order: The order of the Petrov-Galerkin test functions, given to
+                every component; by default each axis's number of boundary
+                conditions.
         """
         # Components mix 1D, tensor-product and Cartesian product spaces.
         spaces: list[Any] = [
-            space.get_testspace(kind, tau_basis=tau_basis) for space in self.basespaces
+            space.get_testspace(kind, tau_basis=tau_basis, order=order)
+            for space in self.basespaces
         ]
         if name is None and all(
             s is t for s, t in zip(spaces, self.basespaces, strict=True)

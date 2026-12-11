@@ -551,6 +551,7 @@ class TensorProductSpace:
         kind: TestSpaceKind | str = TestSpaceKind.GALERKIN,
         name: str | None = None,
         tau_basis: TauBasis | None = None,
+        order: int | None = None,
     ) -> TensorProductSpace:
         """Return the tensor product of every axis's test space of `kind`.
 
@@ -568,9 +569,14 @@ class TensorProductSpace:
             tau_basis: The tau polynomials of the ``"tau"`` test space, given
                 to every axis; the axes with boundary conditions use them. See
                 `TauRecombined`.
+            order: The order of the Petrov-Galerkin test functions, given to
+                every axis; by default each axis's number of boundary
+                conditions. Axes without such test functions, such as Fourier,
+                ignore it.
         """
         spaces = [
-            space.get_testspace(kind, tau_basis=tau_basis) for space in self.basespaces
+            space.get_testspace(kind, tau_basis=tau_basis, order=order)
+            for space in self.basespaces
         ]
         if name is None and all(
             s is t for s, t in zip(spaces, self.basespaces, strict=True)

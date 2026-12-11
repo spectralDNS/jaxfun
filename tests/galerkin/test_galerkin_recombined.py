@@ -254,20 +254,28 @@ def test_inhomogeneous_dirichlet_matches_galerkin(family):
     assert np.abs(sols[0] - sols[1]).max() < _tol() * cond * np.abs(sols[0]).max()
 
 
+@pytest.mark.parametrize("family", [Chebyshev, Legendre])
+def test_orthogonal_trial_space_is_its_own_testspace(family):
+    """Order 0, the default without boundary conditions, is the space itself."""
+    X = family(8)
+    for kind in ("G", "PG", "GR", "tau"):
+        assert X.get_testspace(kind) is X
+
+
 @pytest.mark.parametrize("q", [0, 1])
 @pytest.mark.parametrize("family", [Chebyshev, Legendre])
 def test_orthogonal_trial_space(family, q):
-    """GR for an orthogonal trial space: order-1 PG functions, one per mode.
+    """GR of order 1 for an orthogonal trial space: PG functions, one per mode.
 
     Truncated to N modes, the last two are trial functions already, so PG and
     GR coincide and span the trial space.
     """
     N = 12
     X = family(N)
-    G = X.get_testspace("GR")
+    G = X.get_testspace("GR", order=1)
     assert isinstance(G, GalerkinRecombined) and G.dim == N
     Sg = np.asarray(G.S.todense())
-    assert np.array_equal(Sg, np.asarray(X.get_testspace("PG").S.todense()))
+    assert np.array_equal(Sg, np.asarray(X.get_testspace("PG", order=1).S.todense()))
     assert not np.tril(Sg, -1).any() and np.all(np.diag(Sg) != 0)
     assert np.count_nonzero(Sg[-2:]) == 2
     x = X.system.x
@@ -288,6 +296,50 @@ def test_orthogonal_trial_space(family, q):
             assert np.all(err <= _tol() * scale), (type(trial).__name__, j)
             band = list(range(offsets[0] - q, offsets[-1] + q + 1, 2))
             assert _offsets(A) == band
+
+
+@pytest.mark.parametrize("family", [Chebyshev, Legendre])
+def test_order_two_swaps_four_modes_of_an_orthogonal_space(family):
+    """GR(k) on b = 0 conditions swaps the last 2k - b = 4 functions for Q_k."""
+    N = 12
+    X = family(N)
+    G = cast(GalerkinRecombined, X.get_testspace("GR", order=2))
+    assert list(G._replaced) == list(range(N - 4, N))
+    Sg = np.asarray(G.S.todense())
+    assert np.count_nonzero(Sg[N - 4 :]) == 4 and np.all(np.diag(Sg) != 0)
+    # Banded for second derivatives of the trial functions
+    u, v = TrialFunction(X), TestFunction(G)
+    A = inner(u.diff(X.system.x, 2) * v, sparse=True, kind="bilinear")
+    ref = _exact(Sg, np.eye(N), 2, family)
+    assert np.abs(np.asarray(A.todense()) - ref).max() <= _tol() * np.abs(ref).max()
+    assert max(_offsets(A)) <= 2
+
+
+@pytest.mark.parametrize("family", [Chebyshev, Legendre])
+def test_order_one_on_dirichlet_swaps_nothing(family):
+    """GR(1) on b = 2 conditions has no PG function past the trial degree."""
+    B = cast(Composite, FunctionSpace(12, family, bcs=DIRICHLET))
+    G = cast(GalerkinRecombined, B.get_testspace("GR", order=1))
+    pg = B.get_testspace("PG", order=1)
+    assert len(G._replaced) == 0 and G.dim == B.dim
+    assert np.array_equal(np.asarray(G.S.todense()), np.asarray(pg.S.todense()))
+    u, v = TrialFunction(B), TestFunction(G)
+    A = inner(u.diff(B.system.x) * v, sparse=True, kind="bilinear")
+    assert _offsets(A) == [-1, 1]
+
+
+def test_order_one_on_clamped_space_is_refused():
+    """Order-1 PG functions do not satisfy the conditions on u'."""
+    B = FunctionSpace(12, Chebyshev, bcs=BIHARMONIC)
+    with pytest.raises(ValueError, match="not Galerkin"):
+        B.get_testspace("GR", order=1)
+
+
+@pytest.mark.parametrize("kind", ["PG", "GR", "tau"])
+def test_no_test_space_of_an_orthogonal_test_space(kind):
+    V = Chebyshev(8).get_testspace(kind, order=1)
+    with pytest.raises(TypeError, match="is a test space"):
+        V.get_testspace("G", name="W")
 
 
 @pytest.mark.parametrize("family", [Chebyshev, Legendre])

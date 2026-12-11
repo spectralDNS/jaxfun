@@ -654,6 +654,7 @@ class OrthogonalSpace(BaseSpace):
         fun_str: str | None = None,
         scaling: sp.Expr | None = None,
         tau_basis: TauBasis | None = None,
+        order: int | None = None,
     ) -> OrthogonalSpace:
         """Return the test space of `kind` for this space as trial space.
 
@@ -661,8 +662,9 @@ class OrthogonalSpace(BaseSpace):
         here. Jacobi spaces, which have Petrov-Galerkin test spaces, override
         this; for the rest, Fourier among them, there is no other test space to
         give. It is this space itself unless `name` or `fun_str` is
-        given, and then a copy carrying them. `tau_basis` is ignored, like
-        `kind`, so that a tensor product can pass it to every axis.
+        given, and then a copy carrying them. `tau_basis` and `order` are
+        ignored, like `kind`, so that a tensor product can pass them to every
+        axis.
 
         Raises:
             NotImplementedError: if `scaling` is given; an orthogonal space has

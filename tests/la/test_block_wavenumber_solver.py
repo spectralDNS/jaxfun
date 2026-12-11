@@ -80,7 +80,7 @@ def stokes_operator(kind: str, N: int = 8, M: int = 6):
 
 
 def _chebyshev_stokes(N: int, M: int):
-    """Fourier x Chebyshev Stokes with GR test spaces, the pressure's of order 0."""
+    """Fourier x Chebyshev Stokes with GR test spaces, the pressure's of order 1."""
     F = FunctionSpace(M, Fourier, name="F")
     D = FunctionSpace(N, Chebyshev.Chebyshev, bcs=HOM, name="D")
     P = FunctionSpace(N, Chebyshev.Chebyshev, name="P")
@@ -88,7 +88,7 @@ def _chebyshev_stokes(N: int, M: int):
     Q = TensorProduct(F, P, name="Q", system=VD.system)
     W = CartesianProduct(CartesianProduct(VD, VD, name="V", rank=1), Q, name="W")
     DG = TensorProduct(F, D.get_testspace("GR"), name="DG", system=VD.system)
-    QG = TensorProduct(F, P.get_testspace("GR"), name="QG", system=VD.system)
+    QG = TensorProduct(F, P.get_testspace("GR", order=1), name="QG", system=VD.system)
     WT = CartesianProduct(CartesianProduct(DG, DG, rank=1), QG, name="WT")
     u, p = TrialFunction(W, name="up")
     v, q = TestFunction(WT, name="vq")

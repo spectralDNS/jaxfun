@@ -424,7 +424,7 @@ def _(mo):
 
     Testing with $w = g v$ amounts to integration by parts in an inner product weighted with $g$, much like the weight $1/\sqrt{1 - \xi^2}$ of a Chebyshev basis. The weight $g$ is smooth and positive up to the boundary, so the boundary integrals with $w$ exist. It is also part of $w$, so `Grad(w)` differentiates it along with $v$.
 
-    Along $\eta$ the basis has no boundary condition, so it spans all polynomials of degree less than $M$. We use the integrated Legendre basis, `get_recombined("integrated")`, which spans the same space as the plain Legendre basis, but the derivative of each basis function is a single Legendre polynomial. All the matrices along $\eta$ are then banded, whereas the stiffness matrices are dense in the plain Legendre basis, whatever the test space.
+    Along $\eta$ the basis has no boundary condition, so it spans all polynomials of degree less than $M$. We use the integrated Legendre basis, `get_integrated()`, which spans the same space as the plain Legendre basis, but the derivative of each basis function is a single Legendre polynomial. All the matrices along $\eta$ are then banded, whereas the stiffness matrices are dense in the plain Legendre basis, whatever the test space.
 
     The manufactured solution $u_e = \sin(x/2) \cos(y/3) + xy/4$ gives the data $f$, $u_D$, $k$ and $h$, with $\alpha = 2$. The bilinear boundary term also gets a contribution from the lifting of the Dirichlet data, so it is assembled with `kind="system"`, like the domain integral.
     """)
@@ -456,7 +456,7 @@ def _(
         bcs = {"left": {"D": ue.subs(xi, -1)}, "right": {"D": ue.subs(xi, 1)}}
         V = TensorProduct(
             FunctionSpace(M, Legendre.Legendre, bcs),
-            FunctionSpace(M, Legendre.Legendre).get_recombined("integrated"),
+            FunctionSpace(M, Legendre.Legendre).get_integrated(),
             system=C,
             name="V",
         )

@@ -29,8 +29,8 @@
 #
 # Chebyshev works too, with Galerkin-recombined test spaces, which keep every
 # block banded: those of the velocity and temperature spaces for the momentum
-# and temperature rows, and that of the pressure space for continuity; set
-# POLYNOMIAL = "chebyshev". The pressure gradient is not
+# and temperature rows, and that of the pressure space, of order 1, for
+# continuity; set POLYNOMIAL = "chebyshev". The pressure gradient is not
 # integrated by parts, which the Chebyshev weight would not allow.
 #
 # On several devices, or under mpirun, the wavenumbers are split across them, and
@@ -105,11 +105,20 @@ def rayleigh_benard(
     VD = TensorProduct(F, D, name="VD")
     Q = TensorProduct(F, P, name="Q")
     VT = TensorProduct(F, Tb, name="VT")
-    W = CartesianProduct(CartesianProduct(VD, VD, name="V", rank=1), Q, VT, name="W")
+    V = CartesianProduct(VD, VD, name="V", rank=1)
+    W = CartesianProduct(V, Q, VT, name="W")
     u, p, T = TrialFunction(W, name="upT", transient=True)
 
     if poly == "chebyshev":
-        WT = W.get_testspace("GR", name="WT")
+        # The pressure space has no boundary conditions, so its own test
+        # functions would be the Chebyshev polynomials, and continuity, a first
+        # derivative of the velocity, would be dense. Order 1 keeps it banded.
+        WT = CartesianProduct(
+            V.get_testspace("GR"),
+            Q.get_testspace("GR", order=1),
+            VT.get_testspace("GR"),
+            name="WT",
+        )
         v, q, s = TestFunction(WT, name="vqs")
     else:
         v, q, s = TestFunction(W, name="vqs")

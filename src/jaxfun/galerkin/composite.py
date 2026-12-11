@@ -323,7 +323,12 @@ class Stencil:
         rows, cols = shape
         coefficients = self.coefficients(rows)
         if self.is_pure:
-            return diags(list(coefficients.values()), tuple(self.rule), shape=shape)
+            # The diagonal of a negative shift j starts at row -j.
+            return diags(
+                [c[max(0, -j) :] for j, c in coefficients.items()],
+                tuple(self.rule),
+                shape=shape,
+            )
         # The rule's coefficients are written straight into diagonal storage,
         # and `_dia_with_rows` puts the overridden rows on the diagonals their
         # own entries fall on, so no dense (rows, N) array is built. It also
@@ -411,6 +416,12 @@ class Composite(OrthogonalSpace):
     def _default_stencil(self) -> Stencil | dict:
         """Return the stencil of the basis when none is given."""
         return get_stencil_matrix(self.bcs, self.orthogonal)
+
+    @property
+    def _space_kwargs(self) -> dict[str, Any]:
+        """Return the keyword arguments, besides those of Composite, that
+        rebuild this space."""
+        return {}
 
     @property
     def is_homogeneous(self) -> bool:
@@ -623,38 +634,53 @@ class Composite(OrthogonalSpace):
         fun_str: str | None = None,
         scaling: sp.Expr | None = None,
         tau_basis: TauBasis | None = None,
+        order: int | None = None,
     ) -> Composite:
         """Return the test space of `kind`, scaled by `scaling` only.
 
         The test space does not inherit this space's scaling, so the Galerkin
         one is this space itself only when neither is scaled. Petrov-Galerkin is
-        the `PGComposite` of order the number of boundary conditions, and
-        Galerkin-recombined is that with its last few test functions, which
-        reach beyond the trial degree, swapped for trial functions. The 'tau'
-        test space makes testing the tau method with the tau polynomials
-        `tau_basis`, by default Lanczos' method; see `TauRecombined`.
+        the `PGComposite` of order `order`, by default the number of boundary
+        conditions b, and Galerkin-recombined is that with its last few test
+        functions, which reach beyond the trial degree, swapped for trial
+        functions. The 'tau' test space makes testing the tau method with the
+        tau polynomials `tau_basis`, by default Lanczos' method; see
+        `TauRecombined`. The Galerkin test space takes no `order`.
 
-        A space without boundary conditions, such as the 'integrated' basis of
-        `Jacobi.get_recombined`, spans the orthogonal space, and its test spaces
-        of every kind but Galerkin are those of the orthogonal space, its 'GR'
-        basis. With alpha != beta there is only the Galerkin test space.
+        An order above b keeps operators with more derivatives banded, as for
+        an equation whose derivatives act on another field than the one of this
+        space. Galerkin-recombined of order k needs boundary conditions on
+        derivatives below k only, at most 2k of them; see `GalerkinRecombined`.
+
+        A space without boundary conditions, such as the integrated basis of
+        `Jacobi.get_integrated`, spans the orthogonal space, and its test spaces
+        of every kind but Galerkin are those of the orthogonal space, which are
+        the orthogonal space itself unless an `order` is given. With
+        alpha != beta there is only the Galerkin test space.
         """
         kind = TestSpaceKind.coerce(kind)
         if kind != TestSpaceKind.GALERKIN and self.bcs.num_bcs() == 0:
             orth = self.orthogonal
             if orth.alpha == orth.beta:
-                return cast(Composite, orth.get_testspace(kind, name, fun_str, scaling))
+                return cast(
+                    Composite,
+                    orth.get_testspace(kind, name, fun_str, scaling, order=order),
+                )
             kind = TestSpaceKind.GALERKIN
         if kind == TestSpaceKind.TAU:
-            return self._tau_testspace(tau_basis, name, fun_str, scaling)
+            return self._tau_testspace(tau_basis, name, fun_str, scaling, order)
         if kind == TestSpaceKind.GALERKIN_RECOMBINED:
-            P = self.get_testspace(TestSpaceKind.PETROV_GALERKIN, scaling=scaling)
+            P = self.get_testspace(
+                TestSpaceKind.PETROV_GALERKIN, scaling=scaling, order=order
+            )
             return cast(PGComposite, P).recombine(self, name=name, fun_str=fun_str)
         if kind == TestSpaceKind.PETROV_GALERKIN:
+            b = self.bcs.num_bcs()
             return PGComposite(
                 self.N,
                 type(self.orthogonal),
-                order=self.bcs.num_bcs(),
+                order=b if order is None else order,
+                num_bcs=b,
                 domain=self.domain,
                 system=self.system,
                 name=name,
@@ -676,6 +702,7 @@ class Composite(OrthogonalSpace):
             system=self.system,
             stencil=self.stencil,
             scaling=scaling,
+            **self._space_kwargs,
             **self.orthogonal.parameters,
         )
 
@@ -685,9 +712,10 @@ class Composite(OrthogonalSpace):
         name: str | None,
         fun_str: str | None,
         scaling: sp.Expr | None,
+        order: int | None = None,
     ) -> TauRecombined:
         """Return the test space that makes testing the tau method `tau_basis`."""
-        base = self.get_testspace(self._tau_base, scaling=scaling)
+        base = self.get_testspace(self._tau_base, scaling=scaling, order=order)
         return TauRecombined(base, self, tau_basis, name=name, fun_str=fun_str)
 
     def __add__(self, b: BCGeneric) -> DirectSum:
@@ -1068,33 +1096,30 @@ class PGComposite(_TestSpace, Composite):
 
     .. math::
         \psi_j = \frac{(1-x^2)^k}{h^{(k)}_{j+k}} \partial^k Q_{j+k},
-        \quad j = 0, 1, \ldots, N-k-1,
+        \quad j = 0, 1, \ldots, N-b-1,
 
     for the orthogonal functions :math:`Q_j`, here of a Jacobi space with
-    alpha = beta, see `Jacobi.pg_stencil`. They satisfy
+    alpha = beta, see `Jacobi.pg_stencil`, and a trial space with b boundary
+    conditions, one test function per trial function. They satisfy
     :math:`(\psi_j, \partial^k Q_l)_{\omega} = \delta_{j, l-k}`, which makes the
     matrices of operators with up to k derivatives and polynomial coefficients
     banded, where Galerkin would give dense ones. Create with
     `V.get_testspace("PG")` for a trial space `V`, which takes k as the number
-    of boundary conditions of `V`.
+    of boundary conditions of `V` unless given another `order`.
 
-    The test functions of [1] reach `order` degrees above the trial functions.
-    Here they are truncated to the N orthogonal modes of the trial space, which
-    changes only the last `order` of them. The operator matrices are unchanged
+    The test functions of [1] reach 2k degrees above their index, so the last
+    2k - b of them reach past the N orthogonal modes of the trial space. Here
+    they are truncated to those N modes. The operator matrices are unchanged
     unless a polynomial coefficient lifts the trial functions past degree N - 1,
     while scalar products only see the N modes the trial space can represent.
-
-    Order 0 is for a trial space without boundary conditions, an orthogonal one.
-    It has the order-1 test functions, one per mode, so its last two are the
-    truncated ones -- and those truncate to the orthogonal functions N - 2 and
-    N - 1, which leaves the space spanning the trial space. It is then the same
-    basis as its `GalerkinRecombined` space, which `get_testspace` returns for
-    every kind but Galerkin.
 
     Args:
         N: Target (unconstrained) number of modes of underlying orthogonal.
         orthogonal: Underlying orthogonal basis class (e.g. Chebyshev).
-        order: Highest derivative order for trial function.
+        order: The order k of the test functions, at least 1: operators with up
+            to k derivatives get banded matrices.
+        num_bcs: The number b of boundary conditions of the trial space, by
+            default k. The space has N - b test functions.
         domain: Physical domain (defaults to [-1, 1]).
         name: Space name, by default "PG{order}".
         fun_str: Symbol stem for basis functions, by default "phi_{order}".
@@ -1107,7 +1132,8 @@ class PGComposite(_TestSpace, Composite):
         stencil: Ordered dict of diagonal shift -> expression / scaling.
         S_test: Sparse (DiaMatrix) stencil matrix for test functions.
         scaling: Scaling expression applied to user stencil.
-        order: Highest derivative order for trial functions.
+        order: The order k of the test functions.
+        num_trial_bcs: The number b of boundary conditions of the trial space.
 
     Examples:
         >>> from jaxfun.galerkin import FunctionSpace, TestFunction, TrialFunction
@@ -1136,6 +1162,7 @@ class PGComposite(_TestSpace, Composite):
         N: int,
         orthogonal: type[Jacobi],
         order: int = 1,
+        num_bcs: int | None = None,
         domain: Domain | None = None,
         name: str | None = None,
         fun_str: str | None = None,
@@ -1143,11 +1170,15 @@ class PGComposite(_TestSpace, Composite):
         scaling: sp.Expr | None = None,
         **kw: Any,
     ) -> None:
-        assert order >= 0, "Order must be nonnegative for Petrov-Galerkin composite."
+        if order < 1:
+            raise ValueError(
+                f"Petrov-Galerkin test functions have order >= 1, got {order}"
+            )
         self.order = order
+        self.num_trial_bcs = order if num_bcs is None else num_bcs
         # The test functions vanish at both ends with their first k - 1
-        # derivatives; order 0 has those of order 1.
-        bc = dict.fromkeys(("D", "N", "N2", "N3", "N4")[: max(order, 1)], 0)
+        # derivatives.
+        bc = dict.fromkeys(("D", "N", "N2", "N3", "N4")[:order], 0)
         super().__init__(
             N,
             orthogonal,
@@ -1159,7 +1190,7 @@ class PGComposite(_TestSpace, Composite):
             scaling=scaling,
             **kw,
         )
-        # The full PG space has N - order rows, as wide as its stencil reaches,
+        # The full PG space has N - b rows, as wide as its stencil reaches,
         # and the rows that reach past N are cut at width N in S. Only the
         # columns past N are read, one entry of each diagonal's buffer, so the
         # wide stencil is never densified.
@@ -1175,11 +1206,11 @@ class PGComposite(_TestSpace, Composite):
     @property
     def dim(self) -> int:
         """Return dimension of the test space, one function per trial function."""
-        return self.N - self.order
+        return self.N - self.num_trial_bcs
 
     def _default_stencil(self) -> dict:
         """Return the stencil of the test functions, see `Jacobi.pg_stencil`."""
-        return self.orthogonal.pg_stencil(max(self.order, 1))
+        return self.orthogonal.pg_stencil(self.order)
 
     def recombine(
         self,
@@ -1266,10 +1297,7 @@ class PGComposite(_TestSpace, Composite):
         def Akq(k: int, q: int, V: Jacobi | Composite) -> DiaMatrix:
             return V.orthogonal.A_(k=k, N=V.N + 2 * q).power(q)  # (N+2q, N+2q)
 
-        # Order 0 has the order-1 test functions, so it takes their recurrences.
-        # Its own would be those of the orthogonal functions themselves, which
-        # give back the dense Galerkin matrices.
-        k = max(self.order, 1)
+        k = self.order
         z: DiaMatrix | Matrix | None = None
         if j <= k and q == 0:
             B: DiaMatrix = Bkl(k, j, u).crop(self.num_dofs, u.N)
@@ -1300,7 +1328,7 @@ class PGComposite(_TestSpace, Composite):
         return z
 
 
-class GalerkinRecombined(Composite):
+class GalerkinRecombined(_TestSpace, Composite):
     r"""Galerkin test functions recombined for sparsity of operators.
 
     Create with `V.get_testspace("GR")`, where `V` is a trial space.
@@ -1330,14 +1358,16 @@ class GalerkinRecombined(Composite):
     should be identical to using the original Galerkin basis, up to round-off
     error. Also, it is not limited to Dirichlet trial functions.
 
-    The trial space may also be an orthogonal space, tested by the order-0
-    Petrov-Galerkin space, e.g. `\psi_k = T_k - T_{k+2}` for Chebyshev. Its last
-    two functions, truncated to the first N modes, are `T_{N-2}` and `T_{N-1}`,
-    which are trial functions already, so there the two spaces coincide, and
-    `V.get_testspace` returns this space for 'PG' and 'tau' too. It has no
-    boundary conditions and is just another basis of the orthogonal space, so
-    it is also a trial space, created with `V.get_recombined("GR")`, and its
-    test space of every kind is itself.
+    The order k of the test functions is the number b of boundary conditions
+    of the trial space, as above, unless `V.get_testspace("GR", order=k)` asks
+    for another. The first N - 2k Petrov-Galerkin functions lie in the trial
+    space when its boundary conditions are on derivatives below k only, and the
+    last 2k - b are swapped for the trial functions of the same index, which
+    for k = b are the last k. A larger order keeps operators with more
+    derivatives banded. An orthogonal trial space (b = 0) tested with order 1,
+    as the pressure space is for the divergence of a velocity, has the test
+    functions :math:`\psi_k = T_k - T_{k+2}`, k < N - 2, then :math:`T_{N-2}`
+    and :math:`T_{N-1}`, for Chebyshev.
 
     Args:
         pg: The Petrov-Galerkin test space.
@@ -1415,124 +1445,134 @@ class GalerkinRecombined(Composite):
             return None
         return _replace_rows(z, self._replaced, self._replaced_rows, self, trial, q)
 
-    def get_testspace(
-        self,
-        kind: TestSpaceKind | str = TestSpaceKind.GALERKIN,
-        name: str | None = None,
-        fun_str: str | None = None,
-        scaling: sp.Expr | None = None,
-        tau_basis: TauBasis | None = None,
-    ) -> GalerkinRecombined:
-        """Return the test space of `kind` of this space as a trial space.
-
-        Only a space without boundary conditions, a basis of an orthogonal space
-        from `get_recombined("GR")`, is a trial space. Its test space of every
-        kind is itself, since that of the orthogonal space is this basis for
-        every kind but Galerkin. It is a copy when `name` or `fun_str` is
-        given, and the basis with its functions scaled for `scaling`.
-
-        Raises:
-            TypeError: if this space tests a trial space with boundary
-                conditions.
-        """
-        TestSpaceKind.coerce(kind)
-        if self.bcs.num_bcs() > 0:
-            raise TypeError(
-                f"{type(self).__name__} is a test space; call get_testspace on "
-                "the trial space instead"
-            )
-        if scaling is not None:
-            return cast(
-                GalerkinRecombined,
-                self.orthogonal.get_testspace(TestSpaceKind.GR, name, fun_str, scaling),
-            )
-        if name is None and fun_str is None:
-            return self
-        space = copy.copy(self)
-        space.name = self.name if name is None else name
-        space.fun_str = self.fun_str if fun_str is None else fun_str
-        return space
-
 
 class Integrated(Composite):
     r"""Integrated basis of an orthogonal space, recombined for sparsity.
 
-    Create with `V.get_recombined("integrated")`, where `V` is a Jacobi space.
+    Create with `V.get_integrated(order)`, where `V` is a Jacobi space.
 
-    The basis functions are
+    The basis functions of order q are
 
     .. math::
-        \psi_0 = Q_0, \qquad \psi_k' = Q_{k-1}, \quad k = 1, 2, \ldots, N-1,
+        \psi_k = Q_k, \quad k < q, \qquad
+        \partial^q \psi_k = Q_{k-q}, \quad k = q, q+1, \ldots, N-1,
 
-    so that :math:`\psi_k`, for k >= 1, is an antiderivative of
-    :math:`Q_{k-1}`, a combination of :math:`Q_{k-2}, Q_{k-1}` and
-    :math:`Q_k` (no :math:`Q_{k-1}` when alpha = beta). They span exactly the
-    orthogonal space, :math:`\{Q_0, \ldots, Q_{N-1}\}`, with no boundary
-    conditions: this is just another basis of it. For Legendre,
-    :math:`\psi_1 = L_1` and :math:`\psi_k = (L_k - L_{k-2}) / (2k - 1)`, the
-    integrated Legendre polynomials of the p-version finite element method [1],
-    there with the end functions :math:`(1 \mp x)/2` in place of
-    :math:`L_0, L_1`.
+    so that :math:`\psi_k`, for k >= q, is a q-fold antiderivative of
+    :math:`Q_{k-q}`, a combination of :math:`Q_{k-2q}, \ldots, Q_k` (every
+    other one when alpha = beta). They span exactly the orthogonal space,
+    :math:`\{Q_0, \ldots, Q_{N-1}\}`, with no boundary conditions: this is
+    just another basis of it. For Legendre and order 1, :math:`\psi_1 = L_1`
+    and :math:`\psi_k = (L_k - L_{k-2}) / (2k - 1)`, the integrated Legendre
+    polynomials of the p-version finite element method [1], there with the end
+    functions :math:`(1 \mp x)/2` in place of :math:`L_0, L_1`. For Legendre,
+    the functions from k = 2q on vanish at both ends with their first q - 1
+    derivatives.
 
-    Since every derivative is a single orthogonal function, the matrices
-    :math:`(x^q \psi_l^{(j)}, \psi_k^{(i)})_\omega` of a Galerkin method are
-    banded for i, j <= 1. That makes the basis suited for weak forms with
-    natural (Neumann or Robin) boundary conditions, where the integration by
-    parts leaves first derivatives on both the test and the trial functions.
-    In the orthogonal basis those matrices are dense, whatever the test space.
+    Every derivative up to order q is a combination of a few orthogonal
+    functions, so the matrices :math:`(x^p \psi_l^{(j)}, \psi_k^{(i)})_\omega`
+    of a Galerkin method are banded for i, j <= q. That makes the basis suited
+    for weak forms with natural boundary conditions, where the integration by
+    parts leaves derivatives on both the test and the trial functions. In the
+    orthogonal basis those matrices are dense, whatever the test space. Tested
+    with the orthogonal functions instead, as `get_testspace` does for every
+    kind but Galerkin, the q'th derivative gives the matrix
+    :math:`(\partial^q \psi_l, Q_k)_\omega = \|Q_k\|^2 \delta_{k, l-q}`.
+
+    This is the trial-side counterpart of the Petrov-Galerkin test functions
+    of `PGComposite`, which have :math:`\partial^q(\omega \phi_k) \propto
+    \omega Q_{k+q}` instead.
 
     Args:
         N: Number of modes, the dimension of the space.
         orthogonal: Underlying orthogonal basis class (e.g. Legendre).
         bcs: Must be empty; the space has no boundary conditions.
         domain: Physical domain (defaults to [-1, 1]).
-        name: Space name.
+        name: Space name, by default "I".
         fun_str: Symbol stem for basis functions.
         system: Optional coordinate system.
         stencil: Optional stencil, by default the integrated one.
         scaling: SymPy expression scaling the stencil diagonals.
+        order: The number q of integrations, at least 1.
         **kw: Keyword arguments of the orthogonal basis, as for `Composite`.
+
+    Attributes:
+        order: The number q of integrations.
+        derivative_stencils: Stencils of the derivatives of the basis.
 
     References:
         [1] B. Szabo and I. Babuska, Finite Element Analysis, Wiley (1991).
     """
 
+    def __init__(
+        self,
+        N: int,
+        orthogonal: type[Jacobi],
+        bcs: BoundaryConditions | dict | None = None,
+        domain: Domain | None = None,
+        name: str = "I",
+        fun_str: str = "phi",
+        system: CoordSys | None = None,
+        stencil: Stencil | dict | None = None,
+        scaling: sp.Expr | None = None,
+        order: int = 1,
+        **kw: Any,
+    ) -> None:
+        if order < 1:
+            raise ValueError(f"The integrated basis has order >= 1, got {order}")
+        self.order = order
+        super().__init__(
+            N,
+            orthogonal,
+            {} if bcs is None else bcs,
+            domain=domain,
+            name=name,
+            fun_str=fun_str,
+            system=system,
+            stencil=stencil,
+            scaling=scaling,
+            **kw,
+        )
+
+    @property
+    def _space_kwargs(self) -> dict[str, Any]:
+        return {"order": self.order}
+
     def _default_stencil(self) -> Stencil:
         """Return the integrated stencil, from the recurrence Q = B^T Q'."""
-        if self.N == 1:
-            return Stencil({0: 1})
-        Q = self.orthogonal
-        # Q_{k-1} = sum_i b(i, k-1) Q'_i, so row k holds column k-1 of B.
-        rule = {-2: Q.b(n - 2, n - 1), 0: Q.b(n, n - 1)}
-        if Q.alpha != Q.beta:
-            rule[-1] = Q.b(n - 1, n - 1)
-        # Row 1 is the rule without Q_{-1}. b(0, 0) vanishes for alpha = beta,
-        # where its formula is 0/0.
-        row0 = np.zeros(self.N)
-        row1 = np.zeros(self.N)
-        row0[0] = 1.0
-        row1[:2] = [float(Q.b(0, 0)) if Q.alpha != Q.beta else 0.0, float(Q.b(1, 0))]
-        return Stencil(rule, overrides={0: row0, 1: row1})
+        return _integrated_stencil(self.orthogonal, self.order, self.N)
 
     @functools.cached_property
-    def derivative_stencil(self) -> DiaMatrix:
-        r"""Return the derivative stencil, :math:`\psi'_k = \sum_l G_{kl} Q_l`.
+    def derivative_stencils(self) -> tuple[DiaMatrix, ...]:
+        r"""Return stencils of :math:`\psi^{(p)}` for p = 0, 1, ..., q.
 
-        G has ones on the first subdiagonal, scaled like the basis.
+        Entry p maps the coefficients of this basis to those of the p'th
+        derivative in the orthogonal basis, :math:`\psi_k^{(p)} = \sum_l
+        G^{(p)}_{kl} Q_l`, with entry 0 being the basis stencil S itself. Row k
+        >= q of entry p is row k - p of the integrated stencil of order q - p,
+        and entry q has ones on its q'th subdiagonal.
         """
-        return Stencil({-1: 1}).scaled(self.scaling).matrix(self.S.shape)
+        shape = self.S.shape
+        return (self.S,) + tuple(
+            _integrated_stencil(self.orthogonal, self.order, self.N, p)
+            .scaled(self.scaling)
+            .matrix(shape)
+            for p in range(1, self.order + 1)
+        )
 
     def _matrices(
         self, i: int, trial: tuple[OrthogonalSpace, int], q: int = 0
     ) -> DiaMatrix | Matrix | None:
-        r"""Return the Galerkin matrices for derivatives of order <= 1.
+        r"""Return the matrices for derivatives up to the orders.
 
         .. math::
             (x^q \phi_n^{(j)}, \psi_m^{(i)})_\omega = G^{(i)} D G^{(j)T},
 
-        with :math:`G^{(0)} = S`, :math:`G^{(1)}` the derivative stencil and D
-        the orthogonal matrix :math:`(x^q Q_n, Q_m)_\omega`. Other matrices
-        are left to quadrature.
+        with :math:`G^{(p)}` the derivative stencils and D the orthogonal
+        matrix :math:`(x^q Q_n, Q_m)_\omega`, for i up to the order of this
+        space and j up to that of an integrated trial space. With the
+        orthogonal space as trial space, the matrix is :math:`G^{(i)} D_j`,
+        where :math:`D_j = (x^q Q_n^{(j)}, Q_m)_\omega`, if that one is known.
+        Other matrices are left to quadrature.
 
         Args:
             i: Derivative order for test function.
@@ -1541,19 +1581,98 @@ class Integrated(Composite):
         """
         u, j = trial
         if (
-            not isinstance(u, Integrated)
+            i > self.order
             or u.N != self.N
             or type(u.orthogonal) is not type(self.orthogonal)
             or u.orthogonal.parameters != self.orthogonal.parameters
-            or max(i, j) > 1
         ):
             return None
-        D = self.orthogonal._matrices(0, (u.orthogonal, 0), q=q)
+        Gu = None
+        if isinstance(u, Integrated):
+            if j > u.order:
+                return None
+            Gu, j = u.derivative_stencils[j], 0
+        elif u.orthogonal is not u:
+            return None
+        D = self.orthogonal._matrices(0, (u.orthogonal, j), q=q)
         if D is None:
             return None
-        Gt = self.derivative_stencil if i else self.S
-        Gu = u.derivative_stencil if j else u.S
-        return Gt @ D @ Gu.T
+        z = self.derivative_stencils[i] @ D
+        return z if Gu is None else z @ Gu.T
+
+
+def _generic(e: Any) -> sp.Expr:
+    """Return the last branch of a piecewise expression, the one for all n.
+
+    The recurrences single out their lowest modes with `Piecewise`, which the
+    rows computed from the recurrence itself take care of instead.
+    """
+    e = sp.piecewise_fold(sp.sympify(e))
+    return e.args[-1][0] if isinstance(e, sp.Piecewise) else e
+
+
+@functools.cache
+def _integrated_rule(
+    family: type[Jacobi], parameters: tuple[tuple[str, Any], ...], q: int
+) -> dict[int, sp.Expr]:
+    """Return the rule of the integrated stencil of order q >= 1.
+
+    Row k is the q-fold antiderivative of Q_{k-q}: the antiderivative of row
+    k - 1 of order q - 1, where the antiderivative of Q_m is sum_i b(i, m) Q_i
+    by the recurrence Q = B^T Q'. The rule is that of large k;
+    `_integrated_stencil` computes the lowest rows from the recurrence.
+    """
+    Q = family(0, **dict(parameters))
+    # The antiderivative of Q_m is sum_d steps[d](m) Q_{m+1+d}
+    steps: dict[int, Callable[[Any], Any]] = {
+        -2: lambda m: Q.b(m - 1, m),
+        0: lambda m: Q.b(m + 1, m),
+    }
+    if Q.alpha != Q.beta:
+        steps[-1] = lambda m: Q.b(m, m)
+    rule: dict[int, sp.Expr] = {0: sp.S.One}
+    for _ in range(q):
+        new: dict[int, sp.Expr] = {}
+        for o, c in rule.items():
+            m = n - 1 + o  # the mode of row n - 1 at shift o
+            for d, b in steps.items():
+                term = c.subs(n, n - 1) * _generic(b(m))
+                new[o + d] = new.get(o + d, sp.S.Zero) + term
+        rule = new
+    return {o: sp.factor(sp.gammasimp(c)) for o, c in sorted(rule.items())}
+
+
+def _integrated_stencil(orth: Jacobi, q: int, N: int, p: int = 0) -> Stencil:
+    """Return the stencil of the p'th derivative of the integrated basis of
+    order q, p <= q, with N functions.
+
+    Rows k >= q are row k - p of the integrated stencil of order q - p. The
+    rule is that of large k, so the rows through 2q, whose recurrence touches
+    the lowest modes, and any other row where the rule is not finite, are
+    computed from the recurrence.
+    """
+    if q > p:
+        rule = _integrated_rule(type(orth), tuple(orth.parameters.items()), q - p)
+        rule = {o - p: c.subs(n, n - p) for o, c in rule.items()}
+    else:
+        rule = {-p: sp.S.One}
+    rows = set(range(min(N, 2 * q + 1)))
+    rows.update(Stencil(rule).singular_rows((N, N)))
+    # B[i, m] = b(i, m), so B maps the coefficients of a series to those of an
+    # antiderivative. The highest mode, k - p, stays below N.
+    B = np.asarray(orth.B(N).todense())
+    overrides = {}
+    for k in sorted(rows):
+        if k < q:  # Q_k itself
+            c = jnp.zeros(N).at[k].set(1.0)
+            overrides[k] = np.asarray(orth.derivative_coeffs(c, p) if p else c)
+            continue
+        c = np.zeros(N)
+        c[k - q] = 1.0
+        for _ in range(q - p):  # d^p of the q-fold antiderivative
+            c = B @ c
+        overrides[k] = c
+    return Stencil(rule, overrides)
 
 
 class TauRecombined(_TestSpace, Composite):
@@ -1834,6 +1953,9 @@ def _replace_rows(
 ) -> DiaMatrix:
     """Return `z` with rows `replaced` tested by the functions with coefficients
     `rows` in `test.orthogonal`, from the orthogonal recurrences."""
+    z = z if isinstance(z, DiaMatrix) else z.tosparse(tol=0)
+    if len(replaced) == 0:
+        return z
     u, j = trial
     uo = u.orthogonal
     # (x^q T_m^{(j)}, T_p)_w for the replaced rows' modes p and the trial
@@ -1860,10 +1982,7 @@ def _replace_rows(
         tested[:, lo:] = (np.asarray(rows)[:, :k] * h[None, :]) @ D[:, :k].T
     if isinstance(u, Composite):
         tested = np.asarray(u.ST.rmatvec(jnp.asarray(tested)))
-    return _dia_with_rows(
-        z if isinstance(z, DiaMatrix) else z.tosparse(tol=0),
-        {int(i): tested[p] for p, i in enumerate(replaced)},
-    )
+    return _dia_with_rows(z, {int(i): tested[p] for p, i in enumerate(replaced)})
 
 
 def _check_in_span(

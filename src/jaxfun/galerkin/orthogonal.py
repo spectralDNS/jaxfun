@@ -432,17 +432,17 @@ class OrthogonalSpace(BaseSpace):
 
     @property
     def dim(self) -> int:
-        """Return total number of degrees of freedom."""
+        """Return the dimension of the space, the number of basis functions."""
         return self.N
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimensionality (always 1)."""
         return 1
 
     @property
     def num_dofs(self) -> int:
-        """Return number of active degrees of freedom."""
+        """Return the number of unknown coefficients."""
         return self.dim
 
     @property

@@ -27,7 +27,7 @@ xba = mesh.get_points(Nx * Nt, 4 * Nt, domain="boundary", kind="random")
 # Boundary points on three sides of the rectangle:
 xb = xba[((xba[:, 0] <= left) | (xba[:, 0] >= right)) | (xba[:, 1] <= t0)]
 
-V = MLPSpace([20], dims=1, transient=True, rank=0, name="V")
+V = MLPSpace([20], ndim=1, transient=True, rank=0, name="V")
 x, t = V.base_variables()
 
 u = FlaxFunction(V, name="u")

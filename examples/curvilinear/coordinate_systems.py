@@ -239,7 +239,7 @@ for s in systems:
     # Compare in the plain coordinate symbols of the definition
     g = sp.Matrix([[C.expr_base_scalar_to_psi(e) for e in row] for row in G])
     sg = C.expr_base_scalar_to_psi(sg)
-    n = C.dims
+    n = C.ndim
     ok_g = all(as_textbook(g[i, j], s.g[i, j]) for i in range(n) for j in range(n))
     ok_sg = as_textbook(sg, s.sg)
     results.append((s, g, sg, ok_g and ok_sg, elapsed))

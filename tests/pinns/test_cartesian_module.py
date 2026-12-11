@@ -66,8 +66,8 @@ def spectral_pressure_first(spectral_spaces):
 @pytest.fixture(scope="module")
 def nn_velocity_first():
     """CartesianNNSpace(u, p): vector NN first, scalar NN second."""
-    u_space = MLPSpace([8], dims=2, rank=1, name="u")
-    p_space = MLPSpace([8], dims=2, rank=0, name="p")
+    u_space = MLPSpace([8], ndim=2, rank=1, name="u")
+    p_space = MLPSpace([8], ndim=2, rank=0, name="p")
     W = CartesianNNSpace(u_space, p_space, name="up")
     up = FlaxFunction(W, "up", rngs=nnx.Rngs(30))
     u, p = up
@@ -77,8 +77,8 @@ def nn_velocity_first():
 @pytest.fixture(scope="module")
 def nn_pressure_first():
     """CartesianNNSpace(p, u): scalar NN first, vector NN second."""
-    p_space = MLPSpace([8], dims=2, rank=0, name="p")
-    u_space = MLPSpace([8], dims=2, rank=1, name="u")
+    p_space = MLPSpace([8], ndim=2, rank=0, name="p")
+    u_space = MLPSpace([8], ndim=2, rank=1, name="u")
     W = CartesianNNSpace(p_space, u_space, name="pu")
     pu = FlaxFunction(W, "pu", rngs=nnx.Rngs(40))
     p, u = pu
@@ -93,9 +93,9 @@ def nn_three_component():
     u has 2 output columns, so p and t (each 1 column) must start at
     offsets 2 and 3 respectively.
     """
-    u_space = MLPSpace([8], dims=2, rank=1, name="u")
-    p_space = MLPSpace([8], dims=2, rank=0, name="p")
-    t_space = MLPSpace([8], dims=2, rank=0, name="t")
+    u_space = MLPSpace([8], ndim=2, rank=1, name="u")
+    p_space = MLPSpace([8], ndim=2, rank=0, name="p")
+    t_space = MLPSpace([8], ndim=2, rank=0, name="t")
     W = CartesianNNSpace(u_space, p_space, t_space, name="upt")
     upt = FlaxFunction(W, "upt", rngs=nnx.Rngs(50))
     u, p, t = upt
@@ -368,10 +368,10 @@ def test_nn_pf_loss_evaluates(nn_pressure_first):
 
 def test_nested_cartesian_nn_space_via_factory_raises():
     """CartesianProduct() must reject a CartesianNNSpace passed back into it."""
-    u_space = MLPSpace([8], dims=2, rank=1, name="u")
-    p_space = MLPSpace([8], dims=2, rank=0, name="p")
+    u_space = MLPSpace([8], ndim=2, rank=1, name="u")
+    p_space = MLPSpace([8], ndim=2, rank=0, name="p")
     up_space = CartesianNNSpace(u_space, p_space, name="up")
-    t_space = MLPSpace([8], dims=2, rank=0, name="t")
+    t_space = MLPSpace([8], ndim=2, rank=0, name="t")
 
     with pytest.raises(TypeError, match="Nesting a CartesianNNSpace"):
         CartesianProduct(up_space, t_space, name="upt")  # ty:ignore[no-matching-overload]
@@ -379,10 +379,10 @@ def test_nested_cartesian_nn_space_via_factory_raises():
 
 def test_nested_cartesian_nn_space_via_constructor_raises():
     """CartesianNNSpace() must reject a CartesianNNSpace among its basespaces."""
-    u_space = MLPSpace([8], dims=2, rank=1, name="u")
-    p_space = MLPSpace([8], dims=2, rank=0, name="p")
+    u_space = MLPSpace([8], ndim=2, rank=1, name="u")
+    p_space = MLPSpace([8], ndim=2, rank=0, name="p")
     up_space = CartesianNNSpace(u_space, p_space, name="up")
-    t_space = MLPSpace([8], dims=2, rank=0, name="t")
+    t_space = MLPSpace([8], ndim=2, rank=0, name="t")
 
     with pytest.raises(TypeError, match="Nesting a CartesianNNSpace"):
         CartesianNNSpace(up_space, t_space, name="upt")  # ty:ignore[invalid-argument-type]

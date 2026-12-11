@@ -49,6 +49,11 @@
       "title": "Galerkin solvers",
       "items": [
         {
+          "file": "functionspaces.html",
+          "label": "Function spaces",
+          "description": "A user guide to function spaces, test spaces (Galerkin, Galerkin-recombined and tau) and banded systems of equations."
+        },
+        {
           "file": "annulus.html",
           "label": "Annulus",
           "description": "Galerkin solver for annulus geometry"

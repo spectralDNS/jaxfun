@@ -65,7 +65,7 @@ class BaseMesh:
 
     @property
     @abstractmethod
-    def dim(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension of the mesh."""
         ...
 
@@ -263,9 +263,9 @@ class CartesianProductMesh(MultiParameterMesh):
         self.submeshes: list[ParameterMesh] = list(m0)
 
     @property
-    def dim(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension of the mesh."""
-        return sum(m.dim for m in self.submeshes)
+        return sum(m.ndim for m in self.submeshes)
 
     def boundary_mask(
         self, *N: NPointsType, kind: KindType = SampleMethod.UNIFORM
@@ -319,7 +319,7 @@ class CartesianProductMesh(MultiParameterMesh):
                 number of boundary points.
 
         Returns:
-            Array of shape (N[0]*N[1]*..., dims) with coordinates.
+            Array of shape (N[0]*N[1]*..., ndim) with coordinates.
         """
         if (
             kind == SampleMethod.RANDOM
@@ -492,7 +492,7 @@ class TimeMarchingMesh(CartesianProductMesh):
 
     @property
     def dt(self) -> Array:
-        return jnp.hstack((jnp.zeros(self.dim - 1), self.deltat))[None, :]
+        return jnp.hstack((jnp.zeros(self.ndim - 1), self.deltat))[None, :]
 
     def update_time(self) -> None:
         """Shift time axis forward by deltat."""
@@ -561,7 +561,7 @@ class Line(SingleParameterMesh):
             )
 
     @property
-    def dim(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension of the mesh."""
         return 1
 
@@ -733,7 +733,7 @@ class ShapelyMesh(SingleParameterMesh, ABC):
     boundary_factor: float = 0.25
 
     @property
-    def dim(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension of the mesh."""
         return 2
 

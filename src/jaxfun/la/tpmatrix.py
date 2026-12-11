@@ -69,7 +69,7 @@ class TPMatrix(BaseMatrix):  # noqa: B903
         self.global_indices = global_indices
 
     @property
-    def dims(self) -> int:
+    def num_axes(self) -> int:
         return len(self.mats)
 
     @property
@@ -1475,7 +1475,7 @@ def tpmats_dense_lu_factor(
                 )
     mat = tpmats_to_kron(tpmats)
     assert isinstance(mat, Matrix)
-    shape = tuple(int(tpmats[0].mats[i].shape[0]) for i in range(tpmats[0].dims))
+    shape = tuple(int(tpmats[0].mats[i].shape[0]) for i in range(tpmats[0].num_axes))
     return TPMatricesDenseLUFactors(lu=mat.lu_factor(), shape=shape)
 
 
@@ -1751,7 +1751,7 @@ def tpmats_lu_factor(A: TPMatrix | Sequence[TPMatrix]) -> TPMatricesLUFactors:
     if isinstance(A, TPMatrix):
         A = [A]
     tpmats = list(A)
-    ndim = tpmats[0].dims
+    ndim = tpmats[0].num_axes
 
     # Factors equal up to a scalar count once, so M, 2M and 3M on an axis are
     # one matrix; only the distinct ones are diagonalized.
@@ -1975,9 +1975,9 @@ def tpmats_schur_factor(
         tpmats = [A]
     else:
         tpmats = list(A)
-    if tpmats[0].dims != 2:
+    if tpmats[0].num_axes != 2:
         raise SolverNotApplicable(
-            f"The Schur solver handles 2D systems; this one is {tpmats[0].dims}D."
+            f"The Schur solver handles 2D systems; this one is {tpmats[0].num_axes}D."
         )
     if len(tpmats) > 2:
         tpmats = _merge_shared_factors(tpmats)
@@ -2066,7 +2066,7 @@ def tpmats_wavenumber_factor(
         raise SolverNotApplicable(
             "tpmats_wavenumber_factor requires DiaMatrix factors on every axis."
         )
-    ndim: int = tpmats[0].dims
+    ndim: int = tpmats[0].num_axes
 
     def _is_diagonal_axis(axis: int) -> bool:
         return all(set(cast(DiaMatrix, tp.mats[axis]).offsets) == {0} for tp in tpmats)

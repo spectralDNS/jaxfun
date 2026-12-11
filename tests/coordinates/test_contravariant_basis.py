@@ -78,7 +78,7 @@ def test_dot_rules(system):
     b, bt = C.base_vectors(), C.contravariant_base_vectors()
     g = C.get_covariant_metric_tensor()
     gt = C.get_contravariant_metric_tensor()
-    for i, j in product(range(C.dims), repeat=2):
+    for i, j in product(range(C.ndim), repeat=2):
         delta = int(i == j)
         assert dot(bt[i], b[j]) == delta
         assert dot(b[j], bt[i]) == delta
@@ -93,9 +93,9 @@ def test_to_cartesian():
     C = curved()
     b, bt = C.base_vectors(), C.contravariant_base_vectors()
     btc = C.get_contravariant_basis(True)
-    for i in range(C.dims):
+    for i in range(C.ndim):
         assert C.to_cartesian(bt[i]) == btc[i]
-        for j in range(C.dims):
+        for j in range(C.ndim):
             d = dot(C.to_cartesian(bt[i]), C.to_cartesian(b[j]))
             assert C.simplify(d) == int(i == j)
     d = C.to_cartesian(b[0] | bt[1])
@@ -153,7 +153,7 @@ def test_components_of_mixed_tensors():
     assert C.get_contravariant_component(w, 1) == 3 * gt[1, 1]
     assert C.get_covariant_component(bt[1], 1) == 1
     A = b[0] | bt[1]
-    for k, j in product(range(C.dims), repeat=2):
+    for k, j in product(range(C.ndim), repeat=2):
         assert C.get_contravariant_component(A, k, j) == int(k == 0) * gt[1, j]
 
 

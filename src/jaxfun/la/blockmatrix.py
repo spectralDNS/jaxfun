@@ -76,9 +76,9 @@ class BlockMatrix[
         self.mats = nnx.List(mats)
         self.test_space = test_space
         self.trial_space = trial_space
-        self.shape = (self.test_space.dim, self.trial_space.dim)
         self.test_block_sizes: tuple[int, ...] = self.test_space.block_sizes
         self.trial_block_sizes: tuple[int, ...] = self.trial_space.block_sizes
+        self.shape = (sum(self.test_block_sizes), sum(self.trial_block_sizes))
 
         if isinstance(mats[0], TPMatrix):
             # Terms of a block that share factors are summed, which leaves
@@ -335,15 +335,15 @@ class BlockArray(nnx.Pytree):
     Args:
         cartspace: descriptor for the (leaf) space.
         indexed_arrays: List of GlobalArray objects.
-        flat_array: 1D Array of length cartspace.dim.
+        flat_array: 1D Array with one entry per unknown, sum(block_sizes).
         tuple_array: tuple of Arrays for flattened space, one item
             for each space in the flattened space. This
             is, e.g., the output from forward/scalar_product.
 
     Attributes:
         data: nnx.List of Arrays representing each block.
-        block_sizes: tuple of ints, dim of each block.
-        num_dofs: tuple of tuple of ints, num_dof of each block.
+        block_sizes: tuple of ints, the number of unknowns of each block.
+        num_dofs: tuple of tuple of ints, the unknowns of each block per axis.
         cartspace: CartesianTensorProductSpace or CartesianProductSpace.
     """
 
@@ -375,7 +375,7 @@ class BlockArray(nnx.Pytree):
 
     @property
     def shape(self) -> tuple[int, ...]:
-        return (self.cartspace.dim,)
+        return (sum(self.block_sizes),)
 
     @property
     def array(self) -> tuple[Array, ...]:

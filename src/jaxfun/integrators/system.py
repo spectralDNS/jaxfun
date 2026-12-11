@@ -380,9 +380,9 @@ class SystemIntegrator[IntegratorT: BaseIntegrator](
                     "terms mix their base scalars. Pass the same `system=` to each "
                     "space (e.g. `TensorProduct(..., system=V.system)`)."
                 )
-            if V.dims != reference.dims:
+            if V.ndim != reference.ndim:
                 raise ValueError(
-                    f"{label} has {V.dims} dimensions, expected {reference.dims}."
+                    f"{label} has {V.ndim} dimensions, expected {reference.ndim}."
                 )
             for axis, (mesh, ref_mesh) in enumerate(
                 zip(mesh_axes(V, N), mesh_axes(reference, N), strict=True)

@@ -23,17 +23,17 @@ class NNSpace(BaseSpace):
     dimensionality, tensor rank and optional time coordinate.
 
     Args:
-        dims: Number of spatial dimensions (1-3).
+        ndim: Number of spatial dimensions (1-3).
         rank: Tensor rank of the field: 0=scalar, 1=vector, 2=dyadic.
         transient: If True, time is appended as an extra input coordinate.
         system: Optional coordinate system. If None, a Cartesian system is
-            created automatically for the given dims.
+            created automatically for the given ndim.
         name: Name of the space.
 
     Attributes:
-        in_size: Size of the input feature vector (dims + time if transient).
-        out_size: Flattened output size (dims**rank for basic tensor shapes).
-        dims: Spatial dimensionality.
+        in_size: Size of the input feature vector (ndim + time if transient).
+        out_size: Flattened output size (ndim**rank for basic tensor shapes).
+        ndim: Spatial dimensionality.
         rank: Tensor rank.
         is_transient: Whether time is included.
         system: Underlying coordinate system.
@@ -41,7 +41,7 @@ class NNSpace(BaseSpace):
 
     def __init__(
         self,
-        dims: int = 1,
+        ndim: int = 1,
         rank: int | RankTag = RankTag.SCALAR,
         transient: bool = False,
         system: CoordSys | None = None,
@@ -50,14 +50,14 @@ class NNSpace(BaseSpace):
     ) -> None:
         """Initialize a neural network function space."""
         rank_tag = RankTag(rank) if isinstance(rank, int) else rank
-        self.in_size = dims + int(transient)
-        self.out_size: int = int(dims**rank_tag.value)
-        self.dims = dims
+        self.in_size = ndim + int(transient)
+        self.out_size: int = int(ndim**rank_tag.value)
+        self.ndim = ndim
         self.rank = rank_tag
         self.is_transient = transient
         self.global_index: int = 0
         self.leaf = leaf
-        system = R(dims) if system is None else system
+        system = R(ndim) if system is None else system
         BaseSpace.__init__(self, system, name)
 
     def base_variables(self) -> tuple[BaseScalar | BaseTime, ...] | sp.Tuple:
@@ -82,7 +82,7 @@ class MLPSpace(NNSpace):
         hidden_size: Layer sizes. If a list, each entry is a hidden layer size.
             If an int, interpreted as width of a single linear projection
             (no intermediate hidden layers).
-        dims: Number of spatial dimensions.
+        ndim: Number of spatial dimensions.
         rank: Tensor rank of output (0, 1, or 2).
         system: Optional coordinate system (defaults to Cartesian).
         transient: If True, time is appended as input coordinate.
@@ -95,7 +95,7 @@ class MLPSpace(NNSpace):
     def __init__(
         self,
         hidden_size: list[int] | int,
-        dims: int = 1,
+        ndim: int = 1,
         rank: int | RankTag = RankTag.SCALAR,
         system: CoordSys | None = None,
         transient: bool = False,
@@ -105,7 +105,7 @@ class MLPSpace(NNSpace):
         name: str,
     ) -> None:
         """Initialize MLPSpace metadata."""
-        NNSpace.__init__(self, dims, rank, transient, system, name)
+        NNSpace.__init__(self, ndim, rank, transient, system, name)
         self.hidden_size = hidden_size
         self.weight_factorization = weight_factorization
         self.act_fun = act_fun
@@ -125,7 +125,7 @@ class PirateSpace(NNSpace):
 
     Args:
         hidden_size: Hidden layer configuration (list or single int).
-        dims: Number of spatial dimensions.
+        ndim: Number of spatial dimensions.
         rank: Tensor rank of output.
         system: Optional coordinate system.
         name: Space name.
@@ -141,7 +141,7 @@ class PirateSpace(NNSpace):
     def __init__(
         self,
         hidden_size: Sequence[int] | int,
-        dims: int = 1,
+        ndim: int = 1,
         rank: int | RankTag = RankTag.SCALAR,
         system: CoordSys | None = None,
         name: str = "PirateNet",
@@ -156,7 +156,7 @@ class PirateSpace(NNSpace):
         pi_init: jnp.ndarray | None = None,
     ) -> None:
         """Initialize PirateSpace metadata."""
-        NNSpace.__init__(self, dims, rank, transient, system, name)
+        NNSpace.__init__(self, ndim, rank, transient, system, name)
 
         self.hidden_size = (
             hidden_size if isinstance(hidden_size, list | tuple) else [hidden_size]
@@ -177,13 +177,13 @@ class KANMLPSpace(NNSpace):
     The input transformation applies a spectral (e.g. Chebyshev) expansion
     per coordinate (KAN-style outer composition). Subsequent hidden layers
     form a standard MLP (or no hidden layers if a scalar/int is supplied).
-    Supports a purely spectral 1D mode if hidden_size == 1 and dims == 1.
+    Supports a purely spectral 1D mode if hidden_size == 1 and ndim == 1.
 
     Args:
         spectral_size: Number of spectral modes per input dimension.
-        hidden_size: Hidden configuration (int or list). If 1 with dims==1,
+        hidden_size: Hidden configuration (int or list). If 1 with ndim==1,
             disables hidden/output activations (pure spectral).
-        dims: Number of spatial dimensions.
+        ndim: Number of spatial dimensions.
         rank: Tensor rank of output.
         system: Optional coordinate system.
         name: Space name.
@@ -196,14 +196,14 @@ class KANMLPSpace(NNSpace):
             layers.
 
     Raises:
-        ValueError: If hidden_size == 1 while dims != 1.
+        ValueError: If hidden_size == 1 while ndim != 1.
     """
 
     def __init__(
         self,
         spectral_size: int,
         hidden_size: int | list[int],
-        dims: int = 1,
+        ndim: int = 1,
         rank: int | RankTag = RankTag.SCALAR,
         system: CoordSys | None = None,
         name: str = "KANMLP",
@@ -214,7 +214,7 @@ class KANMLPSpace(NNSpace):
         weight_factorization: bool = False,
     ) -> None:
         """Initialize KANMLPSpace metadata."""
-        NNSpace.__init__(self, dims, rank, transient, system, name)
+        NNSpace.__init__(self, ndim, rank, transient, system, name)
         self.spectral_size = spectral_size
         self.hidden_size = hidden_size
         self.act_fun = act_fun
@@ -223,9 +223,9 @@ class KANMLPSpace(NNSpace):
         self.domains: list[Domain] | None = (
             [Domain(l, u) for l, u in domains] if domains is not None else None
         )
-        if hidden_size == 1 and self.dims != 1:
+        if hidden_size == 1 and self.ndim != 1:
             raise ValueError(
-                "hidden_size=1 only allowed for dims=1. Consider using a "
+                "hidden_size=1 only allowed for ndim=1. Consider using a "
                 "TensorProductSpace instead."
             )
         if hidden_size == 1:
@@ -237,13 +237,13 @@ class sPIKANSpace(NNSpace):
 
     All layers (input + hidden + output) employ spectral bases (e.g.
     Chebyshev). Supports a pure spectral 1D case if hidden_size == 1.
-    For dims > 1, at least one non-trivial hidden layer required.
+    For ndim > 1, at least one non-trivial hidden layer required.
 
     Args:
         spectral_size: Number of spectral modes per layer.
-        hidden_size: Hidden configuration (int or list). If 1 with dims==1,
+        hidden_size: Hidden configuration (int or list). If 1 with ndim==1,
             network degenerates to a single spectral projection.
-        dims: Number of spatial dimensions.
+        ndim: Number of spatial dimensions.
         rank: Tensor rank of output.
         system: Optional coordinate system.
         name: Space name.
@@ -254,14 +254,14 @@ class sPIKANSpace(NNSpace):
             defaults to (-1, 1) per dimension.
 
     Raises:
-        ValueError: If hidden_size == 1 while dims != 1.
+        ValueError: If hidden_size == 1 while ndim != 1.
     """
 
     def __init__(
         self,
         spectral_size: list[int] | int,
         hidden_size: list[int] | int,
-        dims: int = 1,
+        ndim: int = 1,
         rank: int | RankTag = RankTag.SCALAR,
         system: CoordSys | None = None,
         name: str = "sPIKAN",
@@ -271,7 +271,7 @@ class sPIKANSpace(NNSpace):
         domains: list[Domain] | None = None,
     ) -> None:
         """Initialize sPIKANSpace metadata."""
-        NNSpace.__init__(self, dims, rank, transient, system, name)
+        NNSpace.__init__(self, ndim, rank, transient, system, name)
         self.spectral_size = spectral_size
         self.hidden_size = hidden_size
         self.act_fun = act_fun
@@ -279,9 +279,9 @@ class sPIKANSpace(NNSpace):
         self.domains: list[Domain] | None = (
             [Domain(l, u) for l, u in domains] if domains is not None else None
         )
-        if hidden_size == 1 and self.dims != 1:
+        if hidden_size == 1 and self.ndim != 1:
             raise ValueError(
-                "hidden_size=1 only allowed for dims=1. Consider using a "
+                "hidden_size=1 only allowed for ndim=1. Consider using a "
                 "TensorProductSpace instead."
             )
         if hidden_size == 1:
@@ -303,7 +303,7 @@ class CartesianNNSpace:
     Attributes:
         basespaces: Ordered list of component NNSpace objects.
         system: Coordinate system shared by all components.
-        dims: Spatial dimension.
+        ndim: Spatial dimension.
         is_transient: Whether time is included as an input.
         name: Label.
     """
@@ -323,7 +323,7 @@ class CartesianNNSpace:
         self.name = "CNN" if name is None else name
         self._rank = RankTag(rank) if isinstance(rank, int) else rank
         self.system = basespaces[0].system
-        self.dims = basespaces[0].dims
+        self.ndim = basespaces[0].ndim
         self.is_transient = basespaces[0].is_transient
         self.leaf: CartesianNNSpace = self
 

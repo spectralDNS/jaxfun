@@ -306,7 +306,7 @@ class CoordSys(Basic):
         return SubCoordSys(self, index)
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         return len(self._base_scalars)
 
     def _sympystr(self, printer: Any) -> str:
@@ -531,7 +531,7 @@ class CoordSys(Basic):
             sqrt(adj(g_ij)_ii), in the symbols g_ij for a system created with
             ``symbolic_metric=True``.
         """
-        if self.dims == 1:
+        if self.ndim == 1:
             return sp.S.One
         adj = self._metric_adjugate()[axis, axis]
         if self._symbolic_metric:
@@ -554,7 +554,7 @@ class CoordSys(Basic):
         gii = self.get_contravariant_metric_tensor()[axis, axis]
         return {
             NormalComponent(j, self): (sign / sp.sqrt(gii) if j == axis else sp.S.Zero)
-            for j in range(self.dims)
+            for j in range(self.ndim)
         }
 
     @property
@@ -903,7 +903,7 @@ class CoordSys(Basic):
         if not self._symbolic_metric or explicit:
             return self._g
         if self._g_sym is None:
-            n = self.dims
+            n = self.ndim
             G = np.full((n, n), sp.S.Zero, dtype=object)
             for i in range(n):
                 for j in range(i, n):
@@ -949,8 +949,8 @@ class CoordSys(Basic):
             # Γ^k_ij = adj(g_ij)_kl [ij,l] / g with the first kind symbols
             # [ij,l] = ∂b_i/∂q^j · b_l
             b, adj, q = self.b, self._metric_adjugate(), self.base_scalars()
-            n = range(self.dims)
-            ct = np.zeros((self.dims,) * 3, dtype=object)
+            n = range(self.ndim)
+            ct = np.zeros((self.ndim,) * 3, dtype=object)
             for i, j in product(n, n):
                 db = np.array([bij.diff(q[j]) for bij in b[i]])
                 first = [np.dot(db, b[l]) for l in n]
@@ -982,7 +982,7 @@ class CoordSys(Basic):
             return self._dbase[key]
         ct = self.get_christoffel_second()
         i = bv.index
-        n = range(self.dims)
+        n = range(self.ndim)
         if bv.is_contravariant:
             bt = self.contravariant_base_vectors()
             dbv = VectorAdd.fromiter(-ct[i, j, k] * bt[k] for k in n)
@@ -1119,7 +1119,7 @@ class SubCoordSys:
             AssertionError: If the parent system is strictly 1D (no sub-extraction
             needed).
         """
-        assert system.dims > 1, (
+        assert system.ndim > 1, (
             f"cannot take sub-system {index} of coordinate system '{system}': "
             "it is already one-dimensional, so it has no axis to extract."
         )

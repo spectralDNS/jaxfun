@@ -30,8 +30,8 @@ def test_kanlayer_forward_shape_and_params():
 
 
 def test_kanmlpspace_basic_attributes():
-    V = nns.KANMLPSpace(spectral_size=5, hidden_size=[8, 4], dims=2)
-    assert V.dims == 2
+    V = nns.KANMLPSpace(spectral_size=5, hidden_size=[8, 4], ndim=2)
+    assert V.ndim == 2
     assert V.rank == RankTag.SCALAR
     assert V.out_size == 1
     assert V.in_size >= 2
@@ -43,7 +43,7 @@ def test_kanmlpspace_transient_adds_time():
     V = nns.KANMLPSpace(
         spectral_size=4,
         hidden_size=6,
-        dims=1,
+        ndim=1,
         rank=0,
         transient=True,
         name="KANMLP",
@@ -57,12 +57,12 @@ def test_spikanspace_basic_attributes():
     V = nns.sPIKANSpace(
         spectral_size=6,
         hidden_size=[5],
-        dims=2,
+        ndim=2,
         rank=1,
         transient=False,
         name="sPIKAN",
     )
-    assert V.dims == 2
+    assert V.ndim == 2
     assert V.rank == RankTag.VECTOR
     assert V.out_size == 2
     assert V.in_size == 2
@@ -71,8 +71,8 @@ def test_spikanspace_basic_attributes():
 
 
 def test_spikanspace_hidden_size_1():
-    V = nns.sPIKANSpace(spectral_size=6, hidden_size=1, dims=1, rank=0)
-    assert V.dims == 1
+    V = nns.sPIKANSpace(spectral_size=6, hidden_size=1, ndim=1, rank=0)
+    assert V.ndim == 1
     assert V.rank == RankTag.SCALAR
     assert V.out_size == 1
     assert V.in_size == 1
@@ -80,8 +80,8 @@ def test_spikanspace_hidden_size_1():
 
 
 def test_kanmplspace_hidden_size_1():
-    V = nns.KANMLPSpace(spectral_size=6, hidden_size=1, dims=1, rank=0)
-    assert V.dims == 1
+    V = nns.KANMLPSpace(spectral_size=6, hidden_size=1, ndim=1, rank=0)
+    assert V.ndim == 1
     assert V.rank == RankTag.SCALAR
     assert V.out_size == 1
     assert V.in_size == 1
@@ -90,19 +90,19 @@ def test_kanmplspace_hidden_size_1():
 
 def test_spikanspace_hidden_size_1_dim_2():
     with pytest.raises(ValueError):
-        nns.sPIKANSpace(spectral_size=6, hidden_size=1, dims=2, rank=0)
+        nns.sPIKANSpace(spectral_size=6, hidden_size=1, ndim=2, rank=0)
 
 
 def test_kanmlpspace_hidden_size_1_dim_2():
     with pytest.raises(ValueError):
-        nns.KANMLPSpace(spectral_size=6, hidden_size=1, dims=2, rank=0)
+        nns.KANMLPSpace(spectral_size=6, hidden_size=1, ndim=2, rank=0)
 
 
 def test_spikanspace_transient():
     V = nns.sPIKANSpace(
         spectral_size=3,
         hidden_size=4,
-        dims=3,
+        ndim=3,
         rank=0,
         transient=True,
         name="sPIKAN",
@@ -117,7 +117,7 @@ def test_flaxfunction_with_kanmlpspace_hidden_list():
     V = nns.KANMLPSpace(
         spectral_size=5,
         hidden_size=[6],
-        dims=1,
+        ndim=1,
         rank=0,
         transient=False,
         name="KANMLP",
@@ -147,7 +147,7 @@ def test_flaxfunction_with_kanmlpspace_transient():
     V = nns.KANMLPSpace(
         spectral_size=5,
         hidden_size=[6],
-        dims=1,
+        ndim=1,
         rank=0,
         transient=True,
         domains=[(-1, 1), (0, 1)],
@@ -177,7 +177,7 @@ def test_flaxfunction_with_kanmlpspace_hidden_int():
     V = nns.KANMLPSpace(
         spectral_size=5,
         hidden_size=6,
-        dims=1,
+        ndim=1,
         rank=0,
         transient=False,
         name="KANMLP",
@@ -203,7 +203,7 @@ def test_flaxfunction_with_spikanspace_hidden_list():
     V = nns.sPIKANSpace(
         spectral_size=4,
         hidden_size=[5],
-        dims=2,
+        ndim=2,
         rank=0,
         transient=False,
         name="sPIKAN",
@@ -234,7 +234,7 @@ def test_flaxfunction_with_spikanspace_hidden_int():
     V = nns.sPIKANSpace(
         spectral_size=4,
         hidden_size=5,
-        dims=2,
+        ndim=2,
         rank=0,
         transient=False,
         name="sPIKAN",
@@ -260,7 +260,7 @@ def test_comp_with_kan_and_spikan_spaces():
     V1 = nns.KANMLPSpace(
         spectral_size=4,
         hidden_size=[5],
-        dims=1,
+        ndim=1,
         rank=0,
         transient=False,
         name="KANMLP",
@@ -268,7 +268,7 @@ def test_comp_with_kan_and_spikan_spaces():
     V2 = nns.sPIKANSpace(
         spectral_size=3,
         hidden_size=[4],
-        dims=1,
+        ndim=1,
         rank=0,
         transient=False,
         name="sPIKAN",
@@ -287,7 +287,7 @@ def test_comp_with_kan_and_spikan_spaces_different_dims():
     V1 = nns.KANMLPSpace(
         spectral_size=4,
         hidden_size=[5],
-        dims=2,
+        ndim=2,
         rank=0,
         transient=False,
         name="KANMLP",
@@ -295,7 +295,7 @@ def test_comp_with_kan_and_spikan_spaces_different_dims():
     V2 = nns.sPIKANSpace(
         spectral_size=3,
         hidden_size=[4],
-        dims=1,
+        ndim=1,
         rank=0,
         transient=False,
         name="sPIKAN",

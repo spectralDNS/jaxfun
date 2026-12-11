@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import math
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Sequence
@@ -71,7 +72,7 @@ def CartesianProduct(
     CartesianTensorProductSpace otherwise.
 
     Args:
-        *basespaces: Component spaces (all must have the same dims).
+        *basespaces: Component spaces (all must have the same ndim).
         name: Label for the Cartesian product space; defaults to the
             composition of the component names (e.g. "V0×V1").
         rank: Rank of the Cartesian (tensor) product space.
@@ -95,15 +96,15 @@ def CartesianProduct(
         )
     if basespaces_list and all(isinstance(b, _NNSpace) for b in basespaces_list):
         return _CartesianNNSpace(*basespaces_list, name=name, rank=rank_tag)
-    if all(basespace.dims == 1 for basespace in basespaces_list):
+    if all(basespace.ndim == 1 for basespace in basespaces_list):
         return CartesianProductSpace(
             *cast(list[OneDimensionalSpace], basespaces_list),
             name=name,
             rank=rank_tag,
             _token=_cartesianproduct_token,
         )
-    assert all(basespace.dims > 1 for basespace in basespaces_list)
-    assert len({b.dims for b in basespaces_list}) == 1
+    assert all(basespace.ndim > 1 for basespace in basespaces_list)
+    assert len({b.ndim for b in basespaces_list}) == 1
 
     if rank_tag == RankTag.VECTOR:
         return VectorTensorProductSpace(
@@ -232,23 +233,23 @@ class CartesianBaseSpace(ABC):
         return self._rank
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension."""
-        return self.basespaces[0].dims
+        return self.basespaces[0].ndim
 
     @property
     def dim(self) -> int:
-        """Return total number of modes."""
-        return sum(self.block_sizes)
+        """Return the dimension of the space, the number of basis functions."""
+        return sum(space.dim for space in self.flatten())
 
     @property
     def block_sizes(self) -> tuple[int, ...]:
-        """Return tuple of component space dimensions."""
-        return tuple(space.dim for space in self.flatten())
+        """Return the number of unknown coefficients per component."""
+        return tuple(math.prod(nd) for nd in self.num_dofs)
 
     @property
     def num_dofs(self) -> tuple[tuple[int, ...], ...]:
-        """Return tuple of active degrees of freedom per axis."""
+        """Return the number of unknown coefficients per component and axis."""
         result = []
         for space in self.flatten():
             nd = space.num_dofs
@@ -300,7 +301,7 @@ class CartesianBaseSpace(ABC):
 
 
 class CartesianTensorProductSpace(CartesianBaseSpace):
-    """Composite tensor product space for ND (dims > 1) problems.
+    """Composite tensor product space for ND (ndim > 1) problems.
 
     Holds a tuple of TensorProductSpace (or DirectSumTPS) components, such as
     used for vector-valued or mixed-variable formulations on multi-dimensional
@@ -536,7 +537,7 @@ class CartesianProductSpace(CartesianBaseSpace):
         return spaces
 
     @property
-    def dims(self) -> int:
+    def ndim(self) -> int:
         """Return spatial dimension (always 1)."""
         return 1
 

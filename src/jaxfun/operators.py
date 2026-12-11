@@ -209,16 +209,16 @@ def cross(v1: VectorLike, v2: VectorLike) -> VectorLike:
             bt = sys.contravariant_base_vectors()
             if v1.is_contravariant:
                 return VectorAdd.fromiter(
-                    g[n2, l] * cross(v1, bt[l]) for l in range(sys.dims)
+                    g[n2, l] * cross(v1, bt[l]) for l in range(sys.ndim)
                 )
             return VectorAdd.fromiter(
-                g[n1, l] * cross(bt[l], v2) for l in range(sys.dims)
+                g[n1, l] * cross(bt[l], v2) for l in range(sys.ndim)
             )
 
         if n1 == n2:
             return Vector.zero
 
-        assert sys.dims == 3, "Can only compute cross product in 3D"
+        assert sys.ndim == 3, "Can only compute cross product in 3D"
 
         n3: int = ({0, 1, 2}.difference({n1, n2})).pop()
         if sys.is_cartesian:
@@ -641,7 +641,7 @@ def curl(v: VectorLike) -> VectorLike:
         return Vector.zero
     if len(coord_sys) == 1:
         coord_sys = next(iter(coord_sys))
-        assert coord_sys.dims == 3, "Can only compute curl in 3D"
+        assert coord_sys.ndim == 3, "Can only compute curl in 3D"
         x = cast_bs(coord_sys.base_scalars())
         b = coord_sys.base_vectors()
         vk = [dot(v, bk) for bk in b]
@@ -941,7 +941,7 @@ class Identity(Expr):
     def doit(self, **hints: Any) -> Dyadic:
         b = self.sys.base_vectors()
         bt = self.sys.contravariant_base_vectors()
-        return DyadicAdd.fromiter(b[i] | bt[i] for i in range(self.sys.dims))
+        return DyadicAdd.fromiter(b[i] | bt[i] for i in range(self.sys.ndim))
 
 
 def covariant_diff_cartesian(self, *args, **kwargs) -> TensorLike:

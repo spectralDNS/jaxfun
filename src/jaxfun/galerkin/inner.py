@@ -1028,7 +1028,7 @@ def _assemble_bilinear_form(
 
         if z.size == 0:
             continue
-        if isinstance(uf, BCGeneric) and context.test_space.dims == 1:
+        if isinstance(uf, BCGeneric) and context.test_space.ndim == 1:
             sign = _linear_sign(context.all_linear)
             if context.boundary_blocks is not None:
                 context.boundary_blocks.append(
@@ -1039,7 +1039,7 @@ def _assemble_bilinear_form(
                 global_indices[0], _contract_1d(z, sign, _frozen_bnd_vals(uf))
             )
             continue
-        if "linear" in coeffs and context.test_space.dims == 1:
+        if "linear" in coeffs and context.test_space.ndim == 1:
             sign = _linear_sign(context.all_linear)
             scale = coeffs["linear"].get("scale", 1) * sign
             bresult = GlobalArray(
@@ -1052,7 +1052,7 @@ def _assemble_bilinear_form(
     if len(mats) == 0:
         return aresult, bresult
 
-    if context.test_space.dims == 1 and "bilinear" in coeffs:
+    if context.test_space.ndim == 1 and "bilinear" in coeffs:
         assert isinstance(mats[0][0], Matrix | DiaMatrix)
         test_leaf = context.test_space.leaf
         if test_leaf is not None:
@@ -1349,7 +1349,7 @@ def _finalize_inner_result(
     Args:
         aresults: List of bilinear matrices (dense or structured holders).
         bresults: List of load vectors / tensors.
-        dims: Spatial dimension (1 => sum; >1 keep tensor structure).
+        ndim: Spatial dimension (1 => sum; >1 keep tensor structure).
         sparse: If True, sparsify (only when applicable).
         sparse_tol: Zero tolerance for sparsification.
 
@@ -1357,7 +1357,7 @@ def _finalize_inner_result(
         Matrix, vector, (matrix, vector), tensor-product operator, or None.
     """
     assert test_space is not None
-    dims: int = test_space.dims
+    ndim: int = test_space.ndim
     test_leaf = test_space.leaf
     rank: RankTag = RankTag.SCALAR if test_leaf is None else test_leaf.rank
 
@@ -1373,7 +1373,7 @@ def _finalize_inner_result(
 
     aresult: BaseMatrix | None = None
 
-    if dims == 1:
+    if ndim == 1:
         if len(aresults) > 0:
             if test_leaf is not None:
                 # 1D CartesianProductSpace bilinear forms
@@ -1919,7 +1919,7 @@ def project(
     # Coerced up front because the branches below test with `is`, and an
     # uncoerced string compares equal to a StrEnum member without being one.
     kind = ProjectionKind.coerce(kind)
-    if V.dims == 1:
+    if V.ndim == 1:
         if isinstance(V, CartesianProductSpace):
             assert isinstance(ue, sp.Tuple) and len(ue) == V.num_components
             spaces = V.flatten()

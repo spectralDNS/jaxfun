@@ -328,7 +328,7 @@ def physical_shape(
     """Resolve the physical-space shape to evaluate ``space`` at, given padding."""
     if N is None:
         N = space.shape
-        if space.dims == 1:
+        if space.ndim == 1:
             N = N[0]
     return N
 
@@ -479,7 +479,7 @@ def scale_real(array: Array, coefficient: complex) -> Array:
 
 def mesh_axes(V: ScalarSpaceType, N: ScalarPadding) -> tuple[Array, ...]:
     """Return the per-axis quadrature mesh of ``V`` evaluated with padding ``N``."""
-    if V.dims == 1:
+    if V.ndim == 1:
         return (cast(Array, V.mesh(N=cast(int, N))),)  # ty: ignore[invalid-argument-type]
     mesh = V.mesh(N=N, broadcast=False)  # ty: ignore[invalid-argument-type,unknown-argument]
     return cast(tuple[Array, ...], mesh)

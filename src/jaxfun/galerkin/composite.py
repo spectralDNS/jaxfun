@@ -1655,15 +1655,14 @@ def _integrated_stencil(orth: Jacobi, q: int, N: int, p: int = 0) -> Stencil:
     rows.update(Stencil(rule).singular_rows((N, N)))
     # B[i, m] = b(i, m), so B maps the coefficients of a series to those of an
     # antiderivative. The highest mode, k - p, stays below N.
-    B = np.asarray(orth.B(N).todense())
+    B = orth.B(N)
     overrides = {}
     for k in sorted(rows):
         if k < q:  # Q_k itself
             c = jnp.zeros(N).at[k].set(1.0)
-            overrides[k] = np.asarray(orth.derivative_coeffs(c, p) if p else c)
+            overrides[k] = orth.derivative_coeffs(c, p) if p else c
             continue
-        c = np.zeros(N)
-        c[k - q] = 1.0
+        c = jnp.zeros(N).at[k - q].set(1.0)
         for _ in range(q - p):  # d^p of the q-fold antiderivative
             c = B @ c
         overrides[k] = c

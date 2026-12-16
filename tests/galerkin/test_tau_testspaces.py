@@ -60,6 +60,14 @@ def _C2(n: int, N: int) -> np.ndarray:  # C2_n = U'_{n+1} / 2
     return np.pad(npcheb.chebder(_U(n + 1, n + 2)) / 2, (0, N - n - 1))
 
 
+def _Y(n: int, N: int) -> np.ndarray:  # Y_n = sum_i (n - 2i)^2 T_{n-2i}
+    # The representer of u'(1) on the polynomials with the parity of n:
+    # (p, Y_n)_w = pi/2 p_n'(1), as (p, U_n)_w = pi p_n(1) is that of u(1).
+    c = np.zeros(N)
+    c[n::-2] = np.arange(n, -1, -2) ** 2
+    return c
+
+
 def _tau_polynomials(method: str, N: int) -> np.ndarray:
     """Return the Chebyshev coefficients of the tau polynomials of `method`."""
     X = {
@@ -129,6 +137,38 @@ def test_petrov_galerkin_and_galerkin_recombined():
     assert np.array_equal(stencil(tau_C2), stencil(B.get_testspace("PG")))
     tau_U2 = B.get_testspace("tau", tau_basis=_tau_basis("tau-U2"))
     assert np.allclose(stencil(tau_U2), stencil(B.get_testspace("GR")))
+
+
+@pytest.mark.parametrize("N", [12, 13])
+def test_neumann_galerkin_recombined_is_tau_Y(N):
+    """With Neumann conditions GR is the tau method with Y_{N-2} and Y_{N-1},
+    the representers of the conditions, and not with U_{N-2} and U_{N-1}."""
+    B = FunctionSpace(N, Chebyshev, bcs=NEUMANN)
+    S = np.asarray(B.get_testspace("GR").S.todense())
+    _assert_orthogonal(S, np.array([_Y(N - 1, N), _Y(N - 2, N)]))
+
+
+def test_neumann_galerkin_recombined_solution_is_the_tau_Y_solution():
+    N, a, b = 12, 1.0, -2.0
+    D = FunctionSpace(N, Chebyshev, bcs={"left": {"N": a}, "right": {"N": b}})
+    x = D.system.x
+    # f of degree N - 1, so that it is its own projection f_N.
+    fh = 1.0 / (1 + np.arange(N))
+    f = sum(sp.Rational(1, n + 1) * sp.chebyshevt(n, x) for n in range(N))
+    u, v = TrialFunction(D), TestFunction(D.get_testspace("GR"))
+    A, L = inner((u.diff(x, 2) + u) * v - f * v, kind="system")
+    uh = np.asarray(D.to_orthogonal(A.solve(L)))
+    # u'' + u = f + tau_a Y_{N-1} + tau_b Y_{N-2} with u'(-1) = a and u'(1) = b,
+    # for the Chebyshev coefficients of u and the two taus.
+    n = np.arange(N)
+    M = np.zeros((N + 2, N + 2))
+    M[:N, :N] = np.eye(N)
+    M[:N, :N] += np.array([np.pad(npcheb.chebder(e, 2), (0, 2)) for e in np.eye(N)]).T
+    M[:N, N:] = -np.array([_Y(N - 1, N), _Y(N - 2, N)]).T
+    M[N] = np.r_[(-1.0) ** (n + 1) * n**2, 0, 0]
+    M[N + 1] = np.r_[n**2, 0, 0]
+    ref = np.linalg.solve(M, np.r_[fh, a, b])[:N]
+    assert np.abs(uh - ref).max() < ulp(100) * np.abs(ref).max()
 
 
 @pytest.mark.parametrize("j,q", [(0, 0), (2, 0), (0, 1), (0, 2), (1, 2), (2, 2)])

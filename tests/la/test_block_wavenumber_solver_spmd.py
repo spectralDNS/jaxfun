@@ -16,6 +16,7 @@ import jax.numpy as jnp
 import pytest
 
 from jaxfun.la.blockwavenumber import (
+    BlockBandedWavenumberSolver,
     BlockFourierSolver,
     BlockWavenumberSolver,
     block_lu_factor,
@@ -77,6 +78,7 @@ def test_banded_prefix_tree_is_built_per_device(kind, monkeypatch) -> None:
     mats, test_space, trial_space = stokes_operator(kind, M=8)
     pins = CHEB_PINS if kind == "fourier_cheb" else []
     solver = block_lu_factor(mats, test_space, trial_space, pins, method="rcm")
+    assert isinstance(solver, BlockBandedWavenumberSolver)
     assert solver._tree is not None
     for f in jax.tree.leaves(solver._tree):  # one block per device, systems last
         assert f.shape[0] == jax.device_count()

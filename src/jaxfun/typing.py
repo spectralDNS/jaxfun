@@ -205,6 +205,14 @@ class TestSpaceKind(CoercibleStrEnum):
     TAU = "tau"
 
 
+class RecombinedKind(CoercibleStrEnum):
+    """Recombined bases of an orthogonal space; see `Jacobi.get_recombined`."""
+
+    INTEGRATED = "integrated"
+    GALERKIN_RECOMBINED = "Galerkin-recombined"
+    GR = "Galerkin-recombined"
+
+
 class UltrasphericalNormalization(CoercibleStrEnum):
     r"""Scaling of the ultraspherical polynomials.
 

@@ -288,8 +288,6 @@ def test_errors():
         B.get_testspace("tau", tau_basis=[(T, -1), (T, -3)])
     with pytest.raises(ValueError, match="degree less than"):
         B.get_testspace("tau", tau_basis=[(T, N), (T, -2)])
-    with pytest.raises(NotImplementedError, match="boundary conditions"):
-        Chebyshev(N).get_testspace("tau")
 
 
 @pytest.mark.parametrize("kind", ["PG", "GR", "tau"])

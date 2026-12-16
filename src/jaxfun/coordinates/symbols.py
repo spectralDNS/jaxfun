@@ -247,6 +247,113 @@ class BaseScalar(AtomicExpr):
         return self.system._map_base_scalar_to_symbol[self]
 
 
+class CartesianScalar(BaseScalar):
+    """Cartesian coordinate x, y or z of a curvilinear coordinate system.
+
+    It belongs to the curvilinear system, so the Cartesian coordinates of two
+    different systems are different symbols, even though both print as x.
+    ``doit`` writes it in the base scalars of its system, through the position
+    vector.
+
+    Until then it is independent of the base scalars, so ``C.x.diff(C.r)`` is
+    0. A derivative with respect to it is taken before ``doit``:
+    ``Derivative(f, C.x).doit()`` equals ``f.diff(C.x).doit()``. Use the
+    operators (``Grad``, ``Div``, ...) to differentiate in curvilinear
+    coordinates.
+
+    Args:
+        index: Cartesian coordinate index (0, 1 or 2 for x, y or z).
+        system: The curvilinear coordinate system.
+
+    Examples:
+        >>> import sympy as sp
+        >>> from jaxfun.coordinates import get_CoordSys
+        >>> r, theta = sp.symbols("r theta", real=True, positive=True)
+        >>> P = get_CoordSys(
+        ...     "P", sp.Lambda((r, theta), (r * sp.cos(theta), r * sp.sin(theta)))
+        ... )
+        >>> (P.x**2 + P.y**2).doit()
+        r**2*sin(theta)**2 + r**2*cos(theta)**2
+    """
+
+    def __new__(cls, index: int, system: CoordSys) -> Self:
+        index = _sympify(index)
+        system = _sympify(system)
+        obj = AtomicExpr.__new__(cls, index, system)
+        if index not in range(0, 3):
+            raise ValueError("Invalid index specified.")
+        obj._id = (index, system)
+        # The index may exceed the dimension of the system, e.g. z on a surface
+        obj._name = obj.name = ("x", "y", "z")[int(index)]
+        obj._pretty_form = obj._latex_form = obj._name
+        obj._system = system
+        return obj
+
+    def doit(self, **hints: Any) -> Expr:  # ty:ignore[invalid-method-override]
+        return self._system._map_xyz_to_base_scalar[self]
+
+
+class NormalComponent(AtomicExpr):
+    """Component of the outward unit normal of a coordinate system.
+
+    The unit normal ``CoordSys.unit_normal`` is written as ``n_j b^j`` with these
+    components n_j, because the normal depends on which boundary it is taken on:
+    on the boundary q^i = const it is ``+-b^i/|b^i|``. They are placeholders that
+    a boundary integral, ``inner(..., boundary=...)``, replaces by the
+    components on each boundary, and have no value anywhere else.
+
+    Args:
+        index: Component index j.
+        system: The coordinate system the normal belongs to.
+
+    Attributes:
+        _id: Tuple (index, system) for hashing / equality.
+        _system: Reference back to the CoordSys.
+    """
+
+    _id: tuple[int, CoordSys]
+    _system: CoordSys
+
+    def __new__(cls, index: int, system: CoordSys) -> Self:
+        index = _sympify(index)
+        system = _sympify(system)
+        obj = super().__new__(cls, index, system)
+        obj._id = (index, system)
+        obj._system = system
+        return obj
+
+    is_commutative = True
+    is_symbol = True
+    is_Symbol = True
+    is_real = True
+
+    @property
+    def free_symbols(self) -> set[Basic]:
+        return {self}
+
+    @property
+    def index(self) -> int:
+        return int(self._id[0])
+
+    @property
+    def system(self) -> CoordSys:
+        return self._system
+
+    precedence = PRECEDENCE["Atom"]
+
+    def _sympystr(self, printer: Any) -> str:
+        return f"n_{self._system._variable_names[self.index]}"
+
+    def _latex(self, printer: Any = None) -> str:
+        return f"n_{{{latex_symbol(self._system._variable_names[self.index])}}}"
+
+    def _pretty(self, printer: Any = None) -> prettyForm:
+        return prettyForm(self._sympystr(printer))
+
+    def doit(self, **hints: Any) -> NormalComponent:
+        return self
+
+
 class MetricSymbol(sp.Function):
     """A metric quantity of a coordinate system, kept as a symbol.
 
@@ -524,6 +631,23 @@ def _vectoradd_sympystr(self: VectorAdd, printer: Any) -> str:
     return " + ".join(printer._print(m * k) for k, m in items)
 
 
+_sympy_derivative_doit = sp.Derivative.doit
+
+
+def _derivative_doit(self: sp.Derivative, **hints: Any) -> Basic:
+    # SymPy's doit evaluates the expression first, which writes a
+    # CartesianScalar in the base scalars, so that nothing depends on it any
+    # more and the derivative is 0. Differentiate first instead.
+    if hints.get("deep", True) and any(
+        isinstance(v, CartesianScalar) for v in self.variables
+    ):
+        rv = self.func(self.expr, *self.variable_count, evaluate=True)
+        if rv != self:
+            return rv.doit(**hints)
+    return _sympy_derivative_doit(self, **hints)
+
+
+sp.Derivative.doit = _derivative_doit
 VectorAdd._sympystr = _vectoradd_sympystr
 sp.vector.BaseDyadic = BaseDyadic  # ty:ignore[possibly-missing-submodule]
 sp.vector.BaseVector = BaseVector  # ty:ignore[possibly-missing-submodule]

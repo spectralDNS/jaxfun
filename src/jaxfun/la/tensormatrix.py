@@ -7,6 +7,7 @@ import jax.numpy as jnp
 from jax import Array
 
 from jaxfun.la.matrixprotocol import BaseMatrix
+from jaxfun.la.tpmatrix import TPMatrices, TPMatrix
 
 if TYPE_CHECKING:
     from jaxfun.galerkin import JAXFunction
@@ -25,7 +26,8 @@ class TensorMatrix(BaseMatrix):  # noqa: B903
         v_{ij} = \\sum_{k,l} A_{ikjl} u_{kl}
 
     Stored when coefficient is non-separable in coordinates so Kron
-    factorization is unavailable.
+    factorization is unavailable. A TPMatrix or TPMatrices of the same shape
+    can be added to it, which gives a TensorMatrix.
 
     Attributes:
         data: Dense (or sparse) global matrix.
@@ -87,6 +89,12 @@ class TensorMatrix(BaseMatrix):  # noqa: B903
         return TensorMatrix(self.data * alpha)
 
     def __add__(self, other):
+        if isinstance(other, TPMatrix | TPMatrices):
+            # todense orders rows (i, j) and columns (k, l), as for this tensor
+            self._check_same_shape(other)
+            n0, m0, n1, m1 = self.data.shape
+            dense = other.todense().reshape(n0, n1, m0, m1)
+            other = TensorMatrix(jnp.transpose(dense, (0, 2, 1, 3)))
         if isinstance(other, TensorMatrix):
             self._check_same_data_shape(other, label="Tensor")
             return TensorMatrix(self.data + other.data)

@@ -65,22 +65,6 @@ def _get_coord_systems(expr: Basic) -> frozenset[CoordSys]:
     return frozenset(ret)
 
 
-def express(expr: Any, system: CoordSys) -> Any:
-    system_set: set[CoordSys] = set()
-    expr: Any = sp.sympify(expr)
-    # Substitute all the coordinate variables
-    for x in expr.atoms(BaseScalar):
-        if x.system != system:
-            system_set.add(x.system)
-    subs_dict: dict[BaseScalar, BaseScalar] = {}
-    for f in system_set:
-        wrong_scalars = cast_bs(f.base_scalars())
-        scalars = cast_bs(system.base_scalars())
-        subs_dict.update({k: v for k, v in zip(wrong_scalars, scalars, strict=False)})
-
-    return expr.subs(subs_dict)
-
-
 @overload
 def from_cartesian(v: VectorLike) -> VectorLike: ...
 @overload
@@ -1086,11 +1070,7 @@ def covariant_diff(
     assert len(coord_sys) == 1
     if not _is_tensorlike(self):
         raise TypeError("covariant_diff only defined for Vector or Dyadic types.")
-    out = _diff_tensor(self, *args, **kwargs)
-    coord_sys_out = _get_coord_systems(out)
-    if len(coord_sys_out) > 1:
-        return cast(TensorLike, express(out.doit(), list(coord_sys)[0]))
-    return out
+    return _diff_tensor(self, *args, **kwargs)
 
 
 # Note: covariant_diff and covariant_diff_cartesian should give

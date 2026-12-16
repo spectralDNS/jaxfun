@@ -34,6 +34,11 @@
           "description": "Jaxfun handling of curvilinear coordinates, operators and equations."
         },
         {
+          "file": "boundaryintegrals.html",
+          "label": "Boundary integrals",
+          "description": "Integrals over boundaries, outward normals, the divergence theorem and weak flux and Robin conditions."
+        },
+        {
           "file": "orthogonalexpansion.html",
           "label": "Orthogonal expansions",
           "description": "Exact arithmetic with orthogonal series, and how it differs from the JAXFunction."

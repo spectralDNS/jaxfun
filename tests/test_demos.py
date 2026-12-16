@@ -94,12 +94,9 @@ SPMD_DEMOS = [
 # Demos whose own verification needs float64, so they enable it for themselves at
 # import. Precision is a global switch: flipping it once another demo has been
 # traced in the same interpreter leaves constants of both kinds in one graph --
-# jaxfun's Gauss-Legendre tables are built at whatever precision was active when
-# `fastgl` was imported, and a later float64 branch will not match them. So these
-# run only when the session is already float64 (`pytest --float64`), where their
-# own switch is a no-op. Detected from the source, the way spmd demos are: a
-# guarded `if "PYTEST" not in os.environ:` flip is indented and does not count,
-# because under pytest it never fires.
+# Detected from the source, the way spmd demos are: a guarded `if "PYTEST" not
+# in os.environ:` flip is indented and does not count, because under pytest it
+# never fires.
 float64_files = [
     f.stem
     for f in _all_files

@@ -112,6 +112,18 @@ def test_tensormatrix_arithmetic_preserves_tensormatrix_structure() -> None:
     assert jnp.allclose(system.data, data)
 
 
+def test_tensormatrix_adds_separable_operators() -> None:
+    tensor = TensorMatrix(jnp.arange(36.0).reshape((2, 3, 2, 3)))
+    tp = TPMatrix(
+        [Matrix(jnp.arange(6.0).reshape(2, 3)), Matrix(jnp.ones((2, 3)))], scale=2.0
+    )
+    expected = tensor.todense() + tp.todense()
+    for system in (tensor + tp, tp + tensor, tensor + TPMatrices([tp])):
+        assert isinstance(system, TensorMatrix)
+        assert jnp.allclose(system.todense(), expected)
+    assert jnp.allclose((tp - tensor).todense(), tp.todense() - tensor.todense())
+
+
 def test_core_matrix_classes_inherit_basematrix() -> None:
     dense = Matrix(jnp.eye(3))
     sparse = diags([jnp.ones(3)], offsets=(0,))

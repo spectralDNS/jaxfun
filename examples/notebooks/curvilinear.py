@@ -160,6 +160,51 @@ def _(mo):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
+    ### The inverse metric tensor and the adjugate
+
+    Since $\mathbf{b}^{i} \cdot \mathbf{b}_{j} = \delta^{i}_{j}$, inserting $\mathbf{b}^{i} = g^{ik} \mathbf{b}_{k}$ gives $g^{ik} g_{kj} = \delta^{i}_{j}$. The contravariant metric tensor is thus the inverse of the covariant one, $[g^{ij}] = [g_{ij}]^{-1}$. The inverse of a square matrix $A$ can be written with its adjugate $\operatorname{adj}(A)$, the transpose of the matrix of cofactors,
+
+    $$
+    \operatorname{adj}(A)_{ij} = (-1)^{i+j} M_{ji},
+    $$
+
+    where the minor $M_{ji}$ is the determinant of $A$ with row $j$ and column $i$ removed. The adjugate satisfies $A \operatorname{adj}(A) = \operatorname{adj}(A) A = \det(A) I$, so that $A^{-1} = \operatorname{adj}(A) / \det(A)$. For the metric tensors this is
+
+    $$
+    g^{ij} = \frac{\operatorname{adj}(g)_{ij}}{g},
+    $$
+
+    where $\operatorname{adj}(g)$ is short for $\operatorname{adj}([g_{ij}])$, and $g = \det([g_{ij}])$ as in Eq. (14). In 2D
+
+    $$
+    [g^{ij}] = \frac{1}{g} \begin{bmatrix} g_{11} & -g_{01} \\ -g_{01} & g_{00} \end{bmatrix}, \quad g = g_{00} g_{11} - g_{01}^2,
+    $$
+
+    and in 3D, for example, $g^{00} = (g_{11} g_{22} - g_{12}^2)/g$ and $g^{01} = (g_{02} g_{12} - g_{01} g_{22})/g$. The entries of $\operatorname{adj}(g)$ are sums of products of $m - 1$ components $g_{ij}$. If the $g_{ij}$ are polynomials in the coordinates, like for a bilinear map, then so is $\operatorname{adj}(g)$, and $1/g$ is the only part of $g^{ij}$ that is not a polynomial. In the Laplacian (17) and in weak forms the metric appears as $g^{ij} \sqrt{g} = \operatorname{adj}(g)_{ij} / \sqrt{g}$.
+
+    A coordinate system created with `symbolic_metric=True` keeps $g_{ij}$ and $g$ as symbols, and writes $g^{ij}$ in exactly this form. `expand_metric` replaces the symbols with their values. For the skewed coordinates $x = u + v$ and $y = v$ of the example below, where $g = 1$:
+    """)
+    return
+
+
+@app.cell
+def _(display, get_CoordSys, sp):
+    def show_inverse_metric():
+        u, v = sp.symbols("u v", real=True)
+        S = get_CoordSys("S", sp.Lambda((u, v), (u + v, v)), symbolic_metric=True)
+        gt = sp.Matrix(S.get_contravariant_metric_tensor())
+        g = S.get_det_g()
+        # 1/g in front: fractions inside a matrix are rendered too small
+        display(sp.MatMul(1 / g, g * gt, evaluate=False))
+        display(S.expand_metric(gt))
+
+    show_inverse_metric()
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    mo.md(r"""
     The vector dot product can be defined for curvilinear coordinates as
 
     $$
@@ -400,7 +445,7 @@ def _(mo):
     mo.md(r"""
     The metric tensor is diagonal since the cylindrical coordinates are orthogonal.
 
-    We can also create vectors in Cartesian Coordinates and transform them into the curvilinear system. For example, the position vector in Cartesian coordinates is
+    We can also create vectors in Cartesian Coordinates and transform them into the curvilinear system. The Cartesian coordinates $x, y, z$ of the system `C` are `C.x`, `C.y` and `C.z`, and the Cartesian unit vectors are found in the parent (Cartesian) coordinate system `C._parent`. For example, the position vector in Cartesian coordinates is
     """)
     return
 
@@ -408,7 +453,7 @@ def _(mo):
 @app.cell
 def _(C, display):
     R = C._parent  # The Cartesian coordinate system
-    p = R.x * R.i + R.y * R.j + R.z * R.k
+    p = C.x * R.i + C.y * R.j + C.z * R.k
     display(p)
     return (p,)
 
@@ -416,7 +461,7 @@ def _(C, display):
 @app.cell(hide_code=True)
 def _(mo):
     mo.md(r"""
-    Running `doit` on this vector transforms the components into computational coordinates, but does not change basis
+    Running `doit` on this vector writes the components in the computational coordinates $(r, \theta, z)$, through the position vector of `C`, but does not change basis. Note that the coordinates must be those of `C`. The coordinates `R.x`, `R.y`, `R.z` of the parent system are plain Cartesian coordinates that belong to no curvilinear system, and `doit` leaves them unchanged.
     """)
     return
 

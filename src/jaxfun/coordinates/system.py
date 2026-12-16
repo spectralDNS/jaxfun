@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
 from itertools import product
-from types import MethodType
 from typing import TYPE_CHECKING, Any, Literal, Self, cast, overload
 
 import numpy as np
@@ -27,10 +26,12 @@ from jaxfun.coordinates.symbols import (
     BaseScalar,
     BaseTime,
     BaseVector,
+    CartesianScalar,
     ContravariantBaseVector,
     MetricComponent,
     MetricDeterminant,
     MetricSymbol,
+    NormalComponent,
     _is_dyadiclike,
     _is_vectorlike,
     latex_symbol,
@@ -118,7 +119,7 @@ class CoordSys(Basic):
     _cartesian_xyz: Tuple
     _map_base_scalar_to_symbol: dict[BaseScalar, Symbol]
     _map_symbol_to_base_scalar: dict[Symbol, BaseScalar]
-    _map_xyz_to_base_scalar: dict[Symbol, BaseScalar]
+    _map_xyz_to_base_scalar: dict[BaseScalar, Expr]
     _transformation: Lambda
     _measure: Callable[..., Any]
     _assumptions: AssumptionKeys | bool
@@ -137,6 +138,7 @@ class CoordSys(Basic):
     _d_metric: dict[tuple[tuple[int, int] | None, int], Expr]
     _dbase: dict[tuple[BaseVector, int], VectorLike]
     _map_base_scalar_to_index: dict[BaseScalar, int]
+    _unit_normal: VectorLike | None
 
     if TYPE_CHECKING:
         # Cartesian coordinates and base vectors, named by jaxfun
@@ -234,8 +236,12 @@ class CoordSys(Basic):
         ]
         obj._base_scalars = Tuple(*base_scalars)
         obj._psi = psi
+        # A curvilinear system owns its Cartesian coordinates, so that x of one
+        # system never equals, and is never swapped for, x of another
         obj._cartesian_xyz = (
-            obj._base_scalars if parent is None else parent._cartesian_xyz
+            obj._base_scalars
+            if parent is None or is_cartesian
+            else Tuple(*[CartesianScalar(i, obj) for i in range(len(position_vector))])
         )
         bs_to_symb: dict[BaseScalar, Symbol] = dict(
             zip(base_scalars, cast(tuple[Symbol, ...], psi))
@@ -247,14 +253,6 @@ class CoordSys(Basic):
         position_vector = position_vector.xreplace(obj._map_symbol_to_base_scalar)
         assert isinstance(position_vector, Tuple)
         obj._map_xyz_to_base_scalar = dict(zip(obj._cartesian_xyz, position_vector))
-
-        # Add doit to Cartesian coordinates, such that x, y, z are evaluated in
-        # computational space as x(psi), y(psi), z(psi)
-        if not is_cartesian:
-            for s in obj._cartesian_xyz:
-                s.doit = MethodType(
-                    lambda self, **hints: obj._map_xyz_to_base_scalar[self], s
-                )
 
         obj._base_dyadics = Tuple(*[a | b for a, b in product(v, repeat=2)])
         obj._position_vector = position_vector
@@ -272,6 +270,7 @@ class CoordSys(Basic):
         obj._g_sym = obj._adj = None
         obj._dbase = {}
         obj._d_metric = {}
+        obj._unit_normal = None
         obj._symbolic_metric = symbolic_metric and not is_cartesian
         obj._g_symbol = None
         if obj._symbolic_metric:
@@ -287,6 +286,14 @@ class CoordSys(Basic):
             setattr(obj, obj._contravariant_vector_names[i], vt[i])
 
         return obj
+
+    def _xreplace(self, rule: dict) -> tuple[Basic, bool]:
+        # Every BaseScalar has its system in args, so a SymPy rewrite such as
+        # signsimp (via atoms and xreplace) would otherwise reach into the
+        # transformation, e.g. 7 - eta -> -(eta - 7), and rebuild the system as
+        # a new one that is not equal to this one. Its base scalars would then
+        # be foreign: x.diff(x) = 0.
+        return (rule[self], True) if self in rule else (self, False)
 
     def __deepcopy__(self, memo: dict) -> Self:
         memo[id(self)] = self
@@ -456,6 +463,100 @@ class CoordSys(Basic):
         """Return the rows of `a`, holding Cartesian components, as vectors."""
         return a @ np.array(self.get_cartesian_basis_vectors())[: a.shape[1]]
 
+    # Not named `normal`: sp.simplify calls `w.normal()` on every node of a tree,
+    # and a base scalar holds its CoordSys as an argument.
+    @property
+    def unit_normal(self) -> VectorLike:
+        """Return the outward unit normal, for use in boundary integrals.
+
+        The normal depends on the boundary: on q^i = const it is
+        ``+-b^i / |b^i|``, with + on the end where q^i is largest. It is
+        therefore returned as ``n_j b^j`` with placeholder components n_j, which
+        ``inner(..., boundary=...)`` replaces on each boundary it integrates
+        over. Outside a boundary integral the normal has no value.
+
+        Example:
+            >>> from jaxfun.galerkin import FunctionSpace, TensorProduct, inner
+            >>> from jaxfun.galerkin.arguments import TestFunction
+            >>> from jaxfun.galerkin.Legendre import Legendre
+            >>> from jaxfun.operators import Dot, Grad
+            >>> T = TensorProduct(
+            ...     FunctionSpace(4, Legendre), FunctionSpace(4, Legendre)
+            ... )
+            >>> C = T.system
+            >>> x, y = C.base_scalars()
+            >>> v = TestFunction(T)
+            >>> b = inner(v, Dot(Grad(x**2 * y), C.unit_normal), boundary="all")
+            >>> b.shape
+            (4, 4)
+        """
+        if self._unit_normal is None:
+            terms = [
+                NormalComponent(j, self) * bj
+                for j, bj in enumerate(self.contravariant_base_vectors())
+            ]
+            self._unit_normal = cast(VectorLike, VectorAdd(*terms))
+        return self._unit_normal
+
+    def boundary_normal(self, axis: int, side: Literal["left", "right"]) -> VectorLike:
+        """Return the outward unit normal on the boundary where q^axis is at an end.
+
+            n = +-b^i / sqrt(g^ii),   i = axis
+
+        with - on the "left" end, where q^i is smallest, and + on the "right" end.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+            side: "left" or "right" end of that coordinate.
+
+        Returns:
+            The normal vector, in the contravariant basis.
+        """
+        sign = _side_sign(side)
+        gii = self.get_contravariant_metric_tensor()[axis, axis]
+        return sign / sp.sqrt(gii) * self.contravariant_base_vectors()[axis]
+
+    def boundary_measure(self, axis: int) -> Expr:
+        """Return the surface element of the boundary where q^axis is constant.
+
+        The boundary q^i = const has the metric of the remaining coordinates,
+        with determinant adj(g_ij)_ii = g g^ii, so its surface (or line)
+        element is sqrt(g g^ii) times the product of the remaining dq^j. In
+        one dimension the boundary is a point and this is 1.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+
+        Returns:
+            sqrt(adj(g_ij)_ii), in the symbols g_ij for a system created with
+            ``symbolic_metric=True``.
+        """
+        if self.dims == 1:
+            return sp.S.One
+        adj = self._metric_adjugate()[axis, axis]
+        if self._symbolic_metric:
+            return sp.sqrt(adj)
+        return self.simplify(self.refine(sp.sqrt(adj)))
+
+    def normal_components(
+        self, axis: int, side: Literal["left", "right"]
+    ) -> dict[NormalComponent, Expr]:
+        """Return the components of `normal` on a boundary, as a substitution.
+
+        Args:
+            axis: The coordinate i that is constant on the boundary.
+            side: "left" or "right" end of that coordinate.
+
+        Returns:
+            ``{n_j: +-delta_ij / sqrt(g^ii)}``, for ``expr.xreplace``.
+        """
+        sign = _side_sign(side)
+        gii = self.get_contravariant_metric_tensor()[axis, axis]
+        return {
+            NormalComponent(j, self): (sign / sp.sqrt(gii) if j == axis else sp.S.Zero)
+            for j in range(self.dims)
+        }
+
     @property
     def is_orthogonal(self) -> bool:
         return sp.Matrix(self.get_covariant_metric_tensor(True)).is_diagonal()
@@ -584,12 +685,9 @@ class CoordSys(Basic):
         Cartesian coordinates in the components are written in the coordinates
         of this system, and the components are simplified (see `change_basis`).
         """
-        from jaxfun.operators import express
-
         if self.is_cartesian:
             return v
-        out = self.change_basis(v.doit(), self.base_vectors(), simplify=True)
-        return express(out, self)
+        return self.change_basis(v.doit(), self.base_vectors(), simplify=True)
 
     def expr_base_scalar_to_psi[T: sp.Basic](self, v: T) -> T:
         return sp.sympify(v).xreplace(self._map_base_scalar_to_symbol)
@@ -1056,6 +1154,13 @@ class SubCoordSys:
 
     def base_time(self) -> BaseTime:
         return self._parent.base_time()
+
+
+def _side_sign(side: str) -> int:
+    """Return the sign of the outward normal on the "left" or "right" end."""
+    if side not in ("left", "right"):
+        raise ValueError(f'side must be "left" or "right", not {side!r}')
+    return -1 if side == "left" else 1
 
 
 def get_CoordSys(

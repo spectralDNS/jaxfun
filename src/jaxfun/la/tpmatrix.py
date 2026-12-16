@@ -948,6 +948,233 @@ def _make_wavenumber_prefix_solve(
     return jax.jit(jax.vmap(_solve_one))
 
 
+# ---------------------------------------------------------------------------
+# Prefix substitution with the factor-only half precomputed
+# ---------------------------------------------------------------------------
+#
+# `_affine_prefix` composes affine maps ``(A_r A_l, A_r c_l + c_r)``. The
+# ``A_r A_l`` half depends on the factors alone, yet a solve that is handed L
+# and U redoes it -- together with shifting, reversing and scaling the
+# coefficient rows -- on every call. Here that half is computed once, when the
+# solver is built, as the companions each level of the odd-even scan multiplies
+# by; a solve runs only the ``c`` half. The systems sit on the last axis, so
+# every level reads whole rows of all systems, and small companions are
+# multiplied out entry by entry so the products fuse instead of becoming batched
+# tiny matmuls.
+
+# Largest recurrence orders whose companion products are written out entry by
+# entry, so that they fuse; wider ones contract with einsum. Composing two
+# companions, done once when the tree is built, traces ``r**3`` products;
+# applying one, in every solve, traces ``r**2`` and compiles to more kernels as
+# ``r`` grows.
+_WRITTEN_OUT_COMPOSE = 4
+_WRITTEN_OUT_APPLY = 4
+
+
+class _PrefixTree(NamedTuple):
+    """The right-hand-side-independent half of a banded LU prefix solve.
+
+    Every array has a leading device axis and the systems last, so each device
+    keeps the tree of its own wavenumbers.
+
+    Attributes:
+        fwd: Packed scan levels of the forward substitution (see
+            `_prefix_tree`), or None if L has no subdiagonal.
+        bwd: The same for the backward substitution, run reversed, or None if
+            U is diagonal.
+        dinv: ``(n_dev, m, S)``, the reciprocal of U's main diagonal, reversed.
+    """
+
+    fwd: Array | None
+    bwd: Array | None
+    dinv: Array
+
+
+def _recurrence_coefficients(
+    L: Array, U: Array, L_offsets: tuple[int, ...], U_offsets: tuple[int, ...]
+) -> tuple[Array, Array, Array]:
+    """DIA factors ``(S, n_diags, m)`` -> the two substitutions, systems last.
+
+    Forward ``y_i = b_i - sum_j lc[i, j] y_{i-1-j}`` and backward
+    ``x_i = dinv_i b_i - sum_j uc[i, j] x_{i+1+j}``.
+
+    Returns:
+        ``lc`` ``(m, p, S)``, ``uc`` ``(m, q, S)`` and ``dinv`` ``(m, S)``.
+    """
+    n_sys, _, m = U.shape
+    p = max((-o for o in L_offsets if o < 0), default=0)
+    q = max((o for o in U_offsets if o > 0), default=0)
+    dinv = 1 / U[:, U_offsets.index(0), :]
+    zero = jnp.zeros((n_sys, m), U.dtype)
+    # L[i, i-d] is stored in column i-d, U[i, i+d] in column i+d.
+    lrows = [
+        jnp.pad(L[:, L_offsets.index(-d), : m - d], ((0, 0), (d, 0)))
+        if -d in L_offsets
+        else zero
+        for d in range(1, p + 1)
+    ]
+    urows = [
+        jnp.pad(U[:, U_offsets.index(d), d:], ((0, 0), (0, d))) * dinv
+        if d in U_offsets
+        else zero
+        for d in range(1, q + 1)
+    ]
+
+    def systems_last(rows: list[Array]) -> Array:
+        if not rows:
+            return jnp.zeros((m, 0, n_sys), U.dtype)
+        return jnp.transpose(jnp.stack(rows), (2, 0, 1))
+
+    return systems_last(lrows), systems_last(urows), dinv.T
+
+
+def _compose(A: Array, B: Array) -> Array:
+    """``A @ B`` per row and system, for ``(n, r, r, S)`` stacks."""
+    r = A.shape[1]
+    if r > _WRITTEN_OUT_COMPOSE:
+        return jnp.einsum("nabs,nbcs->nacs", A, B)
+    return jnp.stack(
+        [
+            jnp.stack(
+                [sum(A[:, a, c] * B[:, c, b] for c in range(r)) for b in range(r)], 1
+            )
+            for a in range(r)
+        ],
+        1,
+    )
+
+
+def _apply(A: Array, c: Array) -> Array:
+    """``A @ c`` per row and system, for ``A (n, r, r, S)`` and ``c (n, r, k, S)``."""
+    r = A.shape[1]
+    if r > _WRITTEN_OUT_APPLY:
+        return jnp.einsum("nabs,nbks->naks", A, c)
+    return jnp.stack(
+        [sum(A[:, a, b][:, None] * c[:, b] for b in range(r)) for a in range(r)], 1
+    )
+
+
+def _companions(coef: Array) -> Array:
+    """``coef (n, r, S)`` -> companions ``(n, r, r, S)``: ``-coef`` over a shift."""
+    n, r, S = coef.shape
+    rows = [-coef[:, None]]
+    if r > 1:
+        shift = jnp.eye(r - 1, r, dtype=coef.dtype)[None, :, :, None]
+        rows.append(jnp.broadcast_to(shift, (n, r - 1, r, S)))
+    return jnp.concatenate(rows, axis=1)
+
+
+def _prefix_tree(coef: Array) -> Array | None:
+    """The companions every level of the odd-even scan of ``coef`` multiplies by.
+
+    Level ``l`` pairs element ``2i`` with ``2i + 1``, as
+    `jax.lax.associative_scan` does. It keeps the odd elements, which the
+    reduction multiplies by, and the even ones from index 2, which the fill-in
+    multiplies by; the odd-even products become the next level. All levels are
+    packed into one ``(n_tree, r, r, S)`` array, so a solve takes one argument
+    per triangle rather than one per level; `_prefix_tree_levels` slices it
+    back. None when there is nothing to scan.
+    """
+    if coef.shape[1] == 0 or coef.shape[0] < 2:
+        return None
+    A = _companions(coef)
+    parts = []
+    while A.shape[0] >= 2:
+        parts += [A[1::2], A[2::2]]
+        A = _compose(A[1::2], A[0:-1:2])
+    return jnp.concatenate(parts)
+
+
+def _prefix_tree_levels(tree: Array, n: int) -> list[tuple[Array, Array]]:
+    """`_prefix_tree`'s packed array as ``(odd, even)`` per level, for ``n`` rows."""
+    levels, start = [], 0
+    while n >= 2:
+        n_odd, n_even = n // 2, (n - 1) // 2  # lengths of A[1::2] and A[2::2]
+        mid, stop = start + n_odd, start + n_odd + n_even
+        levels.append((tree[start:mid], tree[mid:stop]))
+        start, n = stop, n // 2
+    return levels
+
+
+def _interleave(even: Array, odd: Array) -> Array:
+    n_odd = odd.shape[0]
+    out = jnp.stack([even[:n_odd], odd], 1).reshape((2 * n_odd, *odd.shape[1:]))
+    return jnp.concatenate([out, even[n_odd:]]) if even.shape[0] > n_odd else out
+
+
+def _apply_prefix_tree(levels: list[tuple[Array, Array]], c: Array) -> Array:
+    """The right-hand-side half of the scan: translations ``c (n, r, k, S)``."""
+    n = c.shape[0]
+    if n < 2:
+        return c
+    (A_odd, A_even), deeper = levels[0], levels[1:]
+    odd = _apply_prefix_tree(deeper, _apply(A_odd, c[0:-1:2]) + c[1::2])
+    src = odd[:-1] if n % 2 == 0 else odd
+    even = jnp.concatenate([c[:1], _apply(A_even, src) + c[2::2]])
+    return _interleave(even, odd)
+
+
+def _local_prefix_tree(
+    L: Array, U: Array, L_offsets: tuple[int, ...], U_offsets: tuple[int, ...]
+) -> _PrefixTree:
+    """`_PrefixTree` of one device's DIA factors ``(S, n_diags, m)``.
+
+    For a backward substitution alone, pass ``U[:, :0]`` and ``()`` for L.
+    """
+    lc, uc, dinv = _recurrence_coefficients(L, U, L_offsets, U_offsets)
+    # The backward substitution, reversed, is a forward recurrence.
+    tree = _PrefixTree(_prefix_tree(lc), _prefix_tree(uc[::-1]), dinv[::-1])
+    return jax.tree.map(lambda a: a[None], tree)
+
+
+def _build_prefix_tree(
+    L: Array, U: Array, L_offsets: tuple[int, ...], U_offsets: tuple[int, ...]
+) -> _PrefixTree:
+    """`_local_prefix_tree` of every device's own systems.
+
+    The factors arrive split over their systems axis; under `shard_map` each
+    device builds the tree of its own systems and keeps it.
+    """
+
+    def build(L_loc: Array, U_loc: Array) -> _PrefixTree:
+        return _local_prefix_tree(L_loc, U_loc, L_offsets, U_offsets)
+
+    if len(jax.devices()) == 1:
+        return jax.jit(build)(L, U)
+    return jax.jit(
+        shard_map(
+            build,
+            mesh=_sharding().spmd_mesh,
+            in_specs=(P("k"), P("k")),
+            out_specs=P("k"),
+            check_vma=False,
+        )
+    )(L, U)
+
+
+def _prefix_tree_solve(tree: _PrefixTree, b: Array) -> Array:
+    """Solve one device's systems; ``b`` is ``(m, S)``, one column per system.
+
+    ``tree`` is the device's own block, leading axis dropped. With real factors
+    a complex ``b`` goes through as two real columns per system.
+    """
+    split = jnp.iscomplexobj(b) and not jnp.iscomplexobj(tree.dinv)
+    c = jnp.stack([b.real, b.imag], 1) if split else b[:, None]  # (m, k, S)
+
+    def run(packed: Array | None, c: Array) -> Array:
+        if packed is None:
+            return c
+        m, r = c.shape[0], packed.shape[1]
+        rest = jnp.zeros((m, r - 1, *c.shape[1:]), c.dtype)
+        state = jnp.concatenate([c[:, None], rest], 1)  # (v_i, 0, ..., 0)
+        levels = _prefix_tree_levels(packed, m)
+        return _apply_prefix_tree(levels, state)[:, 0]
+
+    y = run(tree.fwd, c)
+    x = run(tree.bwd, y[::-1] * tree.dinv[:, None])[::-1]
+    return jax.lax.complex(x[:, 0], x[:, 1]) if split else x[:, 0]
+
+
 def _align_dia_data(
     dia_mat: DiaMatrix, target_offsets: tuple[int, ...], n_P: int
 ) -> Array:
@@ -1321,8 +1548,22 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
         self.U_offsets: tuple[int, ...] = U_offsets
         self.L = L_all
         self.U = U_all
-        self._vmap_solve = _make_wavenumber_solve(
-            L_offsets, U_offsets, n_P_local, L_all.dtype
+        p = max((-o for o in L_offsets if o < 0), default=0)
+        q = max((o for o in U_offsets if o > 0), default=0)
+        prefix = _use_prefix_substitution(
+            p, q, len(L_offsets) + len(U_offsets), n_P_local
+        )
+        # The prefix solve reads a tree built once here instead of L and U;
+        # see `_PrefixTree`.
+        self._prefix: _PrefixTree | None = nnx.data(
+            _build_prefix_tree(L_all, U_all, L_offsets, U_offsets) if prefix else None
+        )
+        _vmap_fn = (
+            None
+            if prefix
+            else _make_wavenumber_vmap_solve(
+                L_offsets, U_offsets, n_P_local, L_all.dtype
+            )
         )
 
         # Geometry of the transposed (Fourier..., polynomial) layout the solve
@@ -1336,7 +1577,6 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
         _inv_perm = [0] * _ndim
         for _new_pos, _old_pos in enumerate(_axes_order):
             _inv_perm[_old_pos] = _new_pos
-        _vmap_fn = self._vmap_solve
 
         _m = (_n_P + 1) // 2  # parity block length; unused when not decoupled
 
@@ -1351,22 +1591,30 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
             return interleaved.reshape(n_F, 2 * _m)[:, :_n_P]
 
         def _local_solve(
-            L: Array, U: Array, rhs: Array, n_F: int, out_shape: tuple[int, ...]
+            factors: Sequence[Any], rhs: Array, n_F: int, out_shape: tuple[int, ...]
         ) -> Array:
-            """The whole solve, on whatever block of wavenumbers it is handed."""
+            """The whole solve, on whatever block of wavenumbers it is handed.
+
+            ``factors`` is ``(L, U)``, or ``(tree,)`` on the prefix path.
+            """
             rhs_2d = jnp.transpose(rhs, _axes_order).reshape(n_F, _n_P)
-            if parity:
-                sol_2d = _from_parity(_vmap_fn(L, U, _to_parity(rhs_2d, n_F)), n_F)
+            b = _to_parity(rhs_2d, n_F) if parity else rhs_2d  # one row per system
+            if _vmap_fn is None:
+                # This device's block of the tree, its device axis dropped.
+                tree = jax.tree.map(lambda a: a[0], factors[0])
+                sol = _prefix_tree_solve(tree, b.T).T
             else:
-                sol_2d = _vmap_fn(L, U, rhs_2d)
+                sol = _vmap_fn(*factors, b)
+            sol_2d = _from_parity(sol, n_F) if parity else sol
             sol_perm = sol_2d.reshape(out_shape + (_n_P,))
             return jnp.transpose(sol_perm, _inv_perm)
 
         if n_total == 1:
 
             @jax.jit
-            def _solve_jit(L: Array, U: Array, rhs: Array) -> Array:
-                return _local_solve(L, U, rhs, _n_F, _fourier_shape)
+            def _solve_jit(*args: Any) -> Array:
+                *factors, rhs = args
+                return _local_solve(factors, rhs, _n_F, _fourier_shape)
         else:
             # Every wavenumber's banded solve is independent and contracts only
             # the polynomial axis, which is never the split one. `shard_map`
@@ -1377,17 +1625,19 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
             _n_F_local = _n_F // n_total
             _local_fourier_shape = (_fourier_shape[0] // n_total,) + _fourier_shape[1:]
 
+            def _local_block(*blocks: Any) -> Array:
+                *factors, rhs = blocks
+                return _local_solve(factors, rhs, _n_F_local, _local_fourier_shape)
+
             @jax.jit
-            def _solve_jit(L: Array, U: Array, rhs: Array) -> Array:
+            def _solve_jit(*args: Any) -> Array:
                 return shard_map(
-                    lambda L_loc, U_loc, rhs_loc: _local_solve(
-                        L_loc, U_loc, rhs_loc, _n_F_local, _local_fourier_shape
-                    ),
+                    _local_block,
                     mesh=_sharding().spmd_mesh,
-                    in_specs=(P("k"), P("k"), P("k")),
+                    in_specs=(P("k"),) * len(args),
                     out_specs=P("k"),
                     check_vma=False,
-                )(L, U, rhs)
+                )(*args)
 
         self._solve_jit = _solve_jit
 
@@ -1403,7 +1653,12 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
         Returns:
             Solution with the same shape and sharding as ``rhs``.
         """
-        return self._solve_jit(self.L, self.U, rhs)
+        return self._solve_jit(*self._solve_args, rhs)
+
+    @property
+    def _solve_args(self) -> tuple[Any, ...]:
+        """What `_solve_jit` takes ahead of the right-hand side."""
+        return (self.L, self.U) if self._prefix is None else (self._prefix,)
 
 
 class TPMatricesDenseLUFactors(nnx.Pytree):

@@ -1,5 +1,6 @@
 from typing import cast
 
+import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -34,6 +35,9 @@ from jaxfun.la.tpmatrix import (
     TPMatricesSchurSolver,
     TPMatricesWavenumberSolver,
     _parity_halves_offsets,
+    _prefix_tree,
+    _prefix_tree_solve,
+    _PrefixTree,
     tpmats_dense_lu_factor,
     tpmats_lu_factor,
     tpmats_wavenumber_factor,
@@ -515,26 +519,93 @@ def _biharmonic_fourier_poly_2d(n: int, poly):
     return T, cast(TPMatrices, A), b, ue
 
 
+def _advection_fourier_poly_2d(n: int, poly):
+    """Fourier x poly with first derivatives: complex factors, odd offsets."""
+    F = FunctionSpace(n, Fourier)
+    D = FunctionSpace(n, poly, BCS)
+    T = TensorProduct(F, D)
+    v, u = TestFunction(T), TrialFunction(T)
+    x, y = T.system.base_scalars()
+    f = sp.cos(2 * x) * (1 - y**2)
+    A, b = inner(
+        v * Div(Grad(u)) + v * (u.diff(x) + u.diff(y)) - v * f,
+        sparse=True,
+        kind="system",
+    )
+    return T, cast(TPMatrices, A), b, None
+
+
+def _poisson_odd_poly_extent(n: int, poly):
+    """Poisson with an odd polynomial extent: the parity split pads a row."""
+    return _poisson_fourier_poly_sizes(n, n + 1, poly)
+
+
 @pytest.mark.parametrize(
-    "build", [_poisson_fourier_poly_2d, _biharmonic_fourier_poly_2d], ids=["d2", "d4"]
+    "build",
+    [
+        _poisson_fourier_poly_2d,
+        _biharmonic_fourier_poly_2d,
+        _advection_fourier_poly_2d,
+        _poisson_odd_poly_extent,
+    ],
+    ids=["d2", "d4", "complex-factors", "odd-extent"],
 )
 @POLY_SPACES
 def test_prefix_substitution_agrees_with_scan(build, poly, monkeypatch) -> None:
     """The two substitutions are the same solve, reached at different depths.
 
-    `_affine_prefix` resolves the recurrence by composing affine maps rather
+    The prefix form resolves the recurrence by composing affine maps rather
     than stepping through it, which is a different order of operations and so a
-    different rounding path -- but not a different answer.
+    different rounding path -- but not a different answer. With real factors a
+    complex right-hand side goes through as two real ones, so a real one is
+    checked too.
     """
     _, A, b, _ = build(16, poly)
 
     monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "scan")
-    seq = tpmats_wavenumber_factor(A).solve(b)
+    scan = tpmats_wavenumber_factor(A)
     monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "prefix")
-    par = tpmats_wavenumber_factor(A).solve(b)
+    prefix = tpmats_wavenumber_factor(A)
+    assert prefix._prefix is not None
 
-    scale = float(jnp.max(jnp.abs(seq)))
-    assert float(jnp.max(jnp.abs(par - seq))) < scale * jnp.sqrt(ulp(10))
+    for rhs in (b,) if jnp.iscomplexobj(scan.L) else (b, b.real):
+        seq, par = scan.solve(rhs), prefix.solve(rhs)
+        scale = float(jnp.max(jnp.abs(seq)))
+        assert float(jnp.max(jnp.abs(par - seq))) < scale * jnp.sqrt(ulp(10))
+
+
+@pytest.mark.parametrize("r", [1, 2, 3, 6])
+@pytest.mark.parametrize("n", [1, 2, 7, 16])
+def test_prefix_tree_resolves_the_recurrence(n, r) -> None:
+    """``v_i = b_i - sum_j coef[i, j] v_{i-1-j}``, against the plain loop.
+
+    An odd ``n`` leaves an element unpaired on some level of the scan, and
+    ``r = 6`` multiplies the companions by einsum rather than entry by entry.
+    """
+    rng = np.random.default_rng(10 * n + r)
+    S = 3
+    coef = 0.3 * rng.standard_normal((n, r, S))
+    b = rng.standard_normal((n, S))
+    v = np.zeros_like(b)
+    for i in range(n):
+        v[i] = b[i] - sum(coef[i, j] * v[i - 1 - j] for j in range(min(r, i)))
+
+    dtype = jnp.asarray(0.0).dtype
+    tree = _PrefixTree(
+        _prefix_tree(jnp.asarray(coef, dtype)), None, jnp.ones((n, S), dtype)
+    )
+    got = _prefix_tree_solve(tree, jnp.asarray(b, dtype))
+    assert float(jnp.max(jnp.abs(got - v))) < float(np.max(np.abs(v))) * ulp(100)
+
+
+def test_prefix_solver_is_a_jit_argument(monkeypatch) -> None:
+    """Time steppers carry the solver, tree and all, into their jitted step."""
+    monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "prefix")
+    _, A, b, _ = _poisson_fourier_poly_2d(16, Legendre.Legendre)
+    wn = tpmats_wavenumber_factor(A)
+    x = jax.jit(lambda solver, rhs: solver.solve(rhs))(wn, b)
+    scale = float(jnp.max(jnp.abs(x)))
+    assert float(jnp.max(jnp.abs(x - wn.solve(b)))) < scale * ulp(10)
 
 
 def _band_is_narrow_enough(wn) -> bool:

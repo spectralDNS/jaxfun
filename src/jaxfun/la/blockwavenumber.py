@@ -37,13 +37,21 @@ from jax import Array, shard_map
 from jax.sharding import PartitionSpec
 
 from jaxfun.la.blockmatrix import BlockMatrix
-from jaxfun.la.diamatrix import DiaMatrix, _lu_banded_kernel, _pivoted_forward
+from jaxfun.la.diamatrix import (
+    DiaMatrix,
+    _lu_banded_kernel,
+    _pivoted_forward,
+    _use_prefix_substitution,
+)
 from jaxfun.la.matrixprotocol import BaseMatrix, SolverNotApplicable
 from jaxfun.la.operators import GlobalMatrix
 from jaxfun.la.tpmatrix import (
     TPMatricesWavenumberSolver,
     TPMatrix,
-    _make_wavenumber_solve,
+    _local_prefix_tree,
+    _make_wavenumber_vmap_solve,
+    _prefix_tree_solve,
+    _PrefixTree,
     _prune_zero_diagonals,
     tpmats_wavenumber_factor,
 )
@@ -759,20 +767,34 @@ class BlockBandedWavenumberSolver(nnx.Pytree):
             (None, None) if phases is None else _phase_vectors(system, phases)
         )
         self.pinned_rows = tuple((k, r) for k, r, _ in system.pinned)
-        backward = _make_wavenumber_solve((), U_offsets, n, dtype)
+        q_U = max((o for o in U_offsets if o > 0), default=0)
+        tree = None
+        if _use_prefix_substitution(0, q_U, len(U_offsets), n):
+            # The back substitution's factor-only half, done once here, each
+            # device for its own wavenumbers; see `_PrefixTree`.
+            tree = system.map(
+                lambda U: _local_prefix_tree(U[:, :0], U, (), U_offsets), (k,), k
+            )(self.U)
+        self._tree: _PrefixTree | None = nnx.data(tree)
+        scan_backward = _make_wavenumber_vmap_solve((), U_offsets, n, dtype)
+        complex_factors = jnp.issubdtype(dtype, jnp.complexfloating)
 
-        def substitute(multipliers: Array, pivots: Array, U: Array, b: Array) -> Array:
-            forward = jax.vmap(
+        def forward(multipliers: Array, pivots: Array, b: Array) -> Array:
+            return jax.vmap(
                 lambda m, piv, x: _pivoted_forward(m, piv, x[:, None])[:, 0]
-            )
-            return backward(
-                U[:, :0], U, forward(multipliers.astype(b.dtype), pivots, b)
-            )
+            )(multipliers.astype(b.dtype), pivots, b)
+
+        def backward(back: Any, y: Array) -> Array:
+            """``back`` is U, or this device's prefix tree with its device axis."""
+            if tree is None:
+                return scan_backward(back[:, :0], back, y)
+            local = jax.tree.map(lambda a: a[0], back)
+            return _prefix_tree_solve(local, y.T).T
 
         def solve(
             multipliers: Array,
             pivots: Array,
-            U: Array,
+            back: Any,
             keep: Array | None,
             row_phase: Array | None,
             col_phase: Array | None,
@@ -784,20 +806,24 @@ class BlockBandedWavenumberSolver(nnx.Pytree):
             if row_phase is not None:
                 b = b * row_phase
             b = b[:, perm]
-            if jnp.iscomplexobj(b) and not jnp.iscomplexobj(U):
+            if jnp.iscomplexobj(b) and not complex_factors:
                 # The real and imaginary parts go through as wavenumbers of their
                 # own, one pass for both. A separate axis for the two parts,
                 # trailing or vmapped, compiles to a markedly slower scan.
                 n_k = b.shape[0]
-                both = substitute(
+                y = forward(
                     jnp.concatenate([multipliers, multipliers]),
                     jnp.concatenate([pivots, pivots]),
-                    jnp.concatenate([U, U]),
                     jnp.concatenate([b.real, b.imag]),
                 )
-                x = both[:n_k] + 1j * both[n_k:]
+                if tree is None:
+                    both = backward(jnp.concatenate([back, back]), y)
+                    x = both[:n_k] + 1j * both[n_k:]
+                else:  # the tree solve takes the two parts apart itself
+                    x = backward(back, y[:n_k] + 1j * y[n_k:])
             else:
-                x = substitute(multipliers, pivots, U, b.astype(jnp.result_type(U, b)))
+                b = b.astype(jnp.result_type(dtype, b))
+                x = backward(back, forward(multipliers, pivots, b))
             x = x[:, inv]
             if col_phase is not None:
                 x = x * col_phase
@@ -812,7 +838,7 @@ class BlockBandedWavenumberSolver(nnx.Pytree):
         return self._solve(
             self.multipliers,
             self.pivots,
-            self.U,
+            self.U if self._tree is None else self._tree,
             self.keep,
             self.row_phase,
             self.col_phase,

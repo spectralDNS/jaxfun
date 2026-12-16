@@ -288,9 +288,9 @@ def test_variable_coefficient_leaves_the_fourier_path(varies_in, solver_type) ->
         assert jnp.allclose(sc, xc, atol=float(1000 * ulp(1.0)))
 
 
-@pytest.mark.parametrize("method", ["dense", "rcm"])
-def test_real_system_stays_real(method) -> None:
-    """A real operator and right-hand side give a real solution, here in 1D."""
+@functools.cache
+def real_1d_operator():
+    """A real two-field system in 1D, so with no Fourier axis to make it complex."""
     U = FunctionSpace(10, Legendre.Legendre, bcs=HOM, name="U")
     S = FunctionSpace(10, Legendre.Legendre, name="S")
     C = CartesianProduct(U, S, name="C")
@@ -300,12 +300,42 @@ def test_real_system_stays_real(method) -> None:
     A = inner((u - u.diff(x, 2) + s) * v, sparse=True)
     B = inner((s + u.diff(x)) * q, sparse=True)
     assert isinstance(A, BlockMatrix) and isinstance(B, BlockMatrix)
-    mats = list(A.mats) + list(B.mats)
+    return list(A.mats) + list(B.mats), C, C
+
+
+@pytest.mark.parametrize("method", ["dense", "rcm"])
+def test_real_system_stays_real(method) -> None:
+    """A real operator and right-hand side give a real solution, here in 1D."""
+    mats, C, _ = real_1d_operator()
     solver = block_lu_factor(mats, C, C, method=method)
     assert isinstance(solver, WAVENUMBER[method])
     xs, b = manufactured(mats, C, C, False)
     for xc, sc in zip(xs, solver.solve(b), strict=True):
         assert not jnp.iscomplexobj(sc)
+        assert jnp.allclose(sc, xc, atol=float(1000 * ulp(1.0)))
+
+
+@pytest.mark.parametrize("case", ["fourier_poly", "fourier_cheb", "complex", "real"])
+def test_banded_prefix_substitution_recovers_solution(case, monkeypatch) -> None:
+    """The back substitution by prefix scan, with its factor-only half built once.
+
+    Real factors take a complex right-hand side as two real ones, so the cases
+    are real factors (through phases), pins, complex factors and a real system.
+    """
+    monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "prefix")
+    if case == "complex":
+        mats, test_space, trial_space = advection_diffusion_operator()
+    elif case == "real":
+        mats, test_space, trial_space = real_1d_operator()
+    else:
+        mats, test_space, trial_space = stokes_operator(case)
+    pins = CHEB_PINS if case == "fourier_cheb" else []
+    solver = block_lu_factor(mats, test_space, trial_space, pins, method="rcm")
+    assert isinstance(solver, BlockBandedWavenumberSolver)
+    assert solver._tree is not None
+    x, b = manufactured(mats, test_space, trial_space, case != "real", pins)
+    for xc, sc in zip(x, solver.solve(b), strict=True):
+        assert jnp.iscomplexobj(sc) == (case != "real")
         assert jnp.allclose(sc, xc, atol=float(1000 * ulp(1.0)))
 
 

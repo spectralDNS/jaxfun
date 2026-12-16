@@ -47,6 +47,17 @@ def factors(solver) -> tuple[jax.Array, ...]:
     return solver.multipliers, solver.pivots, solver.U
 
 
+def _solves_locally(solver, mats, test_space, trial_space, pins) -> None:
+    """The solve moves nothing between devices and is right on each of them."""
+    x, b = manufactured(mats, test_space, trial_space, True, pins)
+    b = tuple(jax.device_put(r, state_sharding(r.shape)) for r in b)
+    hlo = jax.jit(lambda s, r: s.solve(r)).lower(solver, b).compile().as_text()
+    assert hlo is not None and not COLLECTIVE.search(hlo)
+    for xc, sc in zip(x, solver.solve(b), strict=True):
+        assert sc.sharding.is_equivalent_to(state_sharding(xc.shape), xc.ndim)
+        assert jnp.allclose(sc, xc, atol=float(1000 * ulp(1.0)))
+
+
 @pytest.mark.parametrize("method", ["dense", "rcm"])
 @pytest.mark.parametrize("kind", ["fourier_poly", "fourier_cheb", "fourier"])
 def test_each_device_solves_its_own_wavenumbers(kind, method) -> None:
@@ -56,14 +67,21 @@ def test_each_device_solves_its_own_wavenumbers(kind, method) -> None:
     for f in factors(solver):
         n_local = f.shape[0] // jax.device_count()
         assert {s.data.shape[0] for s in f.addressable_shards} == {n_local}
+    _solves_locally(solver, mats, test_space, trial_space, pins)
 
-    x, b = manufactured(mats, test_space, trial_space, True, pins)
-    b = tuple(jax.device_put(r, state_sharding(r.shape)) for r in b)
-    hlo = jax.jit(lambda s, r: s.solve(r)).lower(solver, b).compile().as_text()
-    assert hlo is not None and not COLLECTIVE.search(hlo)
-    for xc, sc in zip(x, solver.solve(b), strict=True):
-        assert sc.sharding.is_equivalent_to(state_sharding(xc.shape), xc.ndim)
-        assert jnp.allclose(sc, xc, atol=float(1000 * ulp(1.0)))
+
+@pytest.mark.parametrize("kind", ["fourier_poly", "fourier_cheb"])
+def test_banded_prefix_tree_is_built_per_device(kind, monkeypatch) -> None:
+    """Each device precomputes the back substitution of its own wavenumbers."""
+    monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "prefix")
+    mats, test_space, trial_space = stokes_operator(kind, M=8)
+    pins = CHEB_PINS if kind == "fourier_cheb" else []
+    solver = block_lu_factor(mats, test_space, trial_space, pins, method="rcm")
+    assert solver._tree is not None
+    for f in jax.tree.leaves(solver._tree):  # one block per device, systems last
+        assert f.shape[0] == jax.device_count()
+        assert {s.data.shape[0] for s in f.addressable_shards} == {1}
+    _solves_locally(solver, mats, test_space, trial_space, pins)
 
 
 def test_one_way_coupling_solves_without_communication() -> None:

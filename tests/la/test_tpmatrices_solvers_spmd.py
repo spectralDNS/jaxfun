@@ -60,9 +60,16 @@ def _biharmonic_fourier_poly_2d(n: int, poly):
     return T, cast(TPMatrices, A), b, ue
 
 
+@pytest.fixture(autouse=True, params=["scan", "prefix"])
+def substitution(request, monkeypatch) -> str:
+    """Every property here has to hold for both substitutions."""
+    monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", request.param)
+    return request.param
+
+
 def _collectives(wn, b) -> dict[str, int]:
     """True cross-device ops in the compiled solve; `dynamic-slice` is local."""
-    hlo = wn._solve_jit.lower(wn.L, wn.U, b).compile().as_text()
+    hlo = wn._solve_jit.lower(*wn._solve_args, b).compile().as_text()
     ops = ("all-gather", "all-reduce", "collective-permute", "all-to-all")
     return {op: hlo.count(f" {op}(") for op in ops if hlo.count(f" {op}(")}
 
@@ -115,9 +122,10 @@ def test_factors_are_sharded_like_the_rhs() -> None:
     assert wn.L.sharding == b.sharding
     assert wn.U.sharding == b.sharding
 
-    wants = wn._solve_jit.lower(wn.L, wn.U, b).compile().input_shardings[0]
-    assert wants[0] == wn.L.sharding, "executable would reshard L on every call"
-    assert wants[1] == wn.U.sharding, "executable would reshard U on every call"
+    args = wn._solve_args
+    wants = wn._solve_jit.lower(*args, b).compile().input_shardings[0]
+    for want, factor in zip(jax.tree.leaves(wants[:-1]), jax.tree.leaves(args)):
+        assert want == factor.sharding, "executable would reshard on every call"
 
 
 def test_factor_memory_scales_with_device_count() -> None:
@@ -135,6 +143,10 @@ def test_factor_memory_scales_with_device_count() -> None:
         assert local == n_F // n_dev, (
             f"{name} block is {local}, expected {n_F}/{n_dev} = {n_F // n_dev}"
         )
+    # The prefix tree keeps the systems last, behind one block per device.
+    for fac in jax.tree.leaves(wn._prefix):
+        assert fac.shape[0] == n_dev
+        assert fac.addressable_shards[0].data.shape[0] == 1
 
 
 @POLY_SPACES

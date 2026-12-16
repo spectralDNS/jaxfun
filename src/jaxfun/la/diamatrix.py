@@ -2355,7 +2355,13 @@ def _affine_prefix(coef: Array, rhs: Array, r: int, stride: int = 1) -> Array:
     ) -> tuple[Array, Array]:
         A_l, c_l = left
         A_r, c_r = right
-        return (A_r @ A_l, A_r @ c_l + c_r)
+        # Full precision: a GPU's default lets float32 matmuls run in TF32, and
+        # products of many companions do not survive that.
+        full = jax.lax.Precision.HIGHEST
+        return (
+            jnp.matmul(A_r, A_l, precision=full),
+            jnp.matmul(A_r, c_l, precision=full) + c_r,
+        )
 
     # The scan runs down axis 0; the chain axis rides along as a batch dimension
     # that matmul broadcasts over.

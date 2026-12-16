@@ -960,15 +960,18 @@ def _make_wavenumber_prefix_solve(
 # by; a solve runs only the ``c`` half. The systems sit on the last axis, so
 # every level reads whole rows of all systems, and small companions are
 # multiplied out entry by entry so the products fuse instead of becoming batched
-# tiny matmuls.
+# tiny matmuls. Where they do contract as matmuls, it is at full precision: a
+# GPU's default lets float32 matmuls run in TF32, and the products of many
+# companions do not survive that.
 
 # Largest recurrence orders whose companion products are written out entry by
-# entry, so that they fuse; wider ones contract with einsum. Composing two
-# companions, done once when the tree is built, traces ``r**3`` products;
-# applying one, in every solve, traces ``r**2`` and compiles to more kernels as
-# ``r`` grows.
+# entry; wider ones contract with einsum. Composing two companions, done once
+# when the tree is built, traces ``r**3`` products, so it stops early; applying
+# one, in every solve, traces ``r**2`` and fuses into fewer kernels than the
+# einsum does.
 _WRITTEN_OUT_COMPOSE = 4
-_WRITTEN_OUT_APPLY = 4
+_WRITTEN_OUT_APPLY = 16
+_FULL = jax.lax.Precision.HIGHEST
 
 
 class _PrefixTree(NamedTuple):
@@ -1032,7 +1035,7 @@ def _compose(A: Array, B: Array) -> Array:
     """``A @ B`` per row and system, for ``(n, r, r, S)`` stacks."""
     r = A.shape[1]
     if r > _WRITTEN_OUT_COMPOSE:
-        return jnp.einsum("nabs,nbcs->nacs", A, B)
+        return jnp.einsum("nabs,nbcs->nacs", A, B, precision=_FULL)
     return jnp.stack(
         [
             jnp.stack(
@@ -1048,7 +1051,7 @@ def _apply(A: Array, c: Array) -> Array:
     """``A @ c`` per row and system, for ``A (n, r, r, S)`` and ``c (n, r, k, S)``."""
     r = A.shape[1]
     if r > _WRITTEN_OUT_APPLY:
-        return jnp.einsum("nabs,nbks->naks", A, c)
+        return jnp.einsum("nabs,nbks->naks", A, c, precision=_FULL)
     return jnp.stack(
         [sum(A[:, a, b][:, None] * c[:, b] for b in range(r)) for a in range(r)], 1
     )
@@ -1590,6 +1593,24 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
             interleaved = sol.reshape(n_F, 2, _m).transpose(0, 2, 1)
             return interleaved.reshape(n_F, 2 * _m)[:, :_n_P]
 
+        def _to_columns(rhs_2d: Array, n_F: int) -> Array:
+            """``(n_F, n_P)`` -> ``(m, S)``: `_to_parity`'s systems as columns.
+
+            One transpose straight to columns, not `_to_parity` and then a
+            second one, which XLA:GPU does not always fold into the first.
+            """
+            if not parity:
+                return rhs_2d.T
+            r = jnp.pad(rhs_2d, ((0, 0), (0, 2 * _m - _n_P)))
+            return r.reshape(n_F, _m, 2).transpose(1, 0, 2).reshape(_m, n_F * 2)
+
+        def _from_columns(sol: Array, n_F: int) -> Array:
+            """`_to_columns` undone, dropping the identity padding."""
+            if not parity:
+                return sol.T
+            rows = sol.reshape(_m, n_F, 2).transpose(1, 0, 2)
+            return rows.reshape(n_F, 2 * _m)[:, :_n_P]
+
         def _local_solve(
             factors: Sequence[Any], rhs: Array, n_F: int, out_shape: tuple[int, ...]
         ) -> Array:
@@ -1598,14 +1619,15 @@ class TPMatricesWavenumberSolver(nnx.Pytree):
             ``factors`` is ``(L, U)``, or ``(tree,)`` on the prefix path.
             """
             rhs_2d = jnp.transpose(rhs, _axes_order).reshape(n_F, _n_P)
-            b = _to_parity(rhs_2d, n_F) if parity else rhs_2d  # one row per system
             if _vmap_fn is None:
                 # This device's block of the tree, its device axis dropped.
                 tree = jax.tree.map(lambda a: a[0], factors[0])
-                sol = _prefix_tree_solve(tree, b.T).T
+                sol = _prefix_tree_solve(tree, _to_columns(rhs_2d, n_F))
+                sol_2d = _from_columns(sol, n_F)
             else:
+                b = _to_parity(rhs_2d, n_F) if parity else rhs_2d
                 sol = _vmap_fn(*factors, b)
-            sol_2d = _from_parity(sol, n_F) if parity else sol
+                sol_2d = _from_parity(sol, n_F) if parity else sol
             sol_perm = sol_2d.reshape(out_shape + (_n_P,))
             return jnp.transpose(sol_perm, _inv_perm)
 

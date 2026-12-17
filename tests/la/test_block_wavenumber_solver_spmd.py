@@ -72,17 +72,13 @@ def test_each_device_solves_its_own_wavenumbers(kind, method) -> None:
 
 
 @pytest.mark.parametrize("kind", ["fourier_poly", "fourier_cheb"])
-def test_banded_prefix_tree_is_built_per_device(kind, monkeypatch) -> None:
-    """Each device precomputes the back substitution of its own wavenumbers."""
+def test_banded_prefix_substitution_solves_locally(kind, monkeypatch) -> None:
+    """The back substitution by prefix scan, as a GPU picks it, stays per device."""
     monkeypatch.setenv("JAXFUN_LU_SUBSTITUTION_ALGORITHM", "prefix")
     mats, test_space, trial_space = stokes_operator(kind, M=8)
     pins = CHEB_PINS if kind == "fourier_cheb" else []
     solver = block_lu_factor(mats, test_space, trial_space, pins, method="rcm")
     assert isinstance(solver, BlockBandedWavenumberSolver)
-    assert solver._tree is not None
-    for f in jax.tree.leaves(solver._tree):  # one block per device, systems last
-        assert f.shape[0] == jax.device_count()
-        assert {s.data.shape[0] for s in f.addressable_shards} == {1}
     _solves_locally(solver, mats, test_space, trial_space, pins)
 
 

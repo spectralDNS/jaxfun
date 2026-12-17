@@ -559,6 +559,28 @@ class TestGetItem:
         _assert_getitem_matches_dense(key)
 
 
+@pytest.mark.parametrize("shape", [(5, 5), (4, 6), (6, 4)])
+@pytest.mark.parametrize("axis", [0, 1, 2])
+def test_matvec_and_rmatvec_match_dense(shape, axis) -> None:
+    """``A x`` and ``x A`` along any axis, with every diagonal the shape has.
+
+    The diagonals are placed with static slices, so no gather is traced.
+    """
+    n, m = shape
+    offsets = tuple(range(-(n - 1), m))
+    data = np.random.default_rng(1).standard_normal((len(offsets), m))
+    A = DiaMatrix(jnp.asarray(data), offsets, shape)
+    a = scipy.sparse.dia_matrix((data, offsets), shape=shape).toarray()
+    for op, mat, size in ((A.matvec, a, m), (A.rmatvec, a.T, n)):
+        x_shape = [3, 2, 2]
+        x_shape[axis] = size
+        key = jax.random.PRNGKey(axis)
+        x = jax.random.normal(key, x_shape) + 1j * jax.random.normal(key, x_shape)
+        expected = np.moveaxis(np.tensordot(mat, np.asarray(x), (1, axis)), 0, axis)
+        assert jnp.allclose(op(x, axis), expected, atol=ulp(100))
+        assert "gather" not in str(jax.make_jaxpr(op, static_argnums=1)(x, axis))
+
+
 class TestMatvecAxis:
     """Test matvec / apply with the axis parameter on N-D arrays."""
 

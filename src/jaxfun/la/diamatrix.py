@@ -108,6 +108,41 @@ def _solve_diagonal(diagonal: Array, b: Array, axis: int) -> Array:
     return b / diagonal.reshape(tuple(shape))
 
 
+def _diagonal_products(A: DiaMatrix, x: Array, axis: int, transpose: bool) -> Array:
+    """``A`` (or ``A.T`` if ``transpose``) applied along ``axis`` of ``x``.
+
+    Diagonal ``k`` takes ``A[i, i + k]`` for the rows ``i`` it has: a product of
+    fixed slices of its stored values and of ``x``, padded to its place in the
+    result. Offsets are Python ints, so every slice is static: no indices are
+    computed at run time.
+    """
+    n, m = A.shape
+    axis = axis % x.ndim
+    length = m if transpose else n
+    xs, ds = [], []
+    for d, k in zip(A.data, A.offsets, strict=True):
+        i0, i1 = max(0, -k), min(n, m - k)  # the rows diagonal k has
+        if i1 <= i0:
+            continue
+        j0, j1 = i0 + k, i1 + k  # and their columns
+        src, dst = ((i0, i1), (j0, j1)) if transpose else ((j0, j1), (i0, i1))
+        pad = [(0, 0)] * x.ndim
+        pad[axis] = (dst[0], length - dst[1])
+        xs.append(jnp.pad(jax.lax.slice_in_dim(x, *src, axis=axis), pad))
+        ds.append(jnp.pad(d[j0:j1], pad[axis]))
+    if not xs:
+        shape = x.shape[:axis] + (length,) + x.shape[axis + 1 :]
+        return jnp.zeros(shape, jnp.result_type(A.data, x))
+    # Summed as a reduction over a stacked axis, not as a chain of adds. XLA
+    # counts slices, pads and adds as cheap and copies them into every consumer
+    # of the product, including ones that read each input many times (a
+    # reduce_window, a transpose feeding a scan); a reduction it computes once.
+    # A plain stack(xs).sum(0) would not do: XLA rewrites the reduction of a
+    # concatenate into adds, so the stored values are stacked and multiplied in.
+    along = [len(ds)] + [length if a == axis else 1 for a in range(x.ndim)]
+    return jnp.sum(jnp.stack(ds).reshape(along) * jnp.stack(xs), axis=0)
+
+
 @nnx.dataclass
 class DiaMatrix(BaseMatrix):
     """Diagonal storage (DIA) sparse matrix, compatible with scipy.sparse.dia.
@@ -257,43 +292,7 @@ class DiaMatrix(BaseMatrix):
             A.matvec(X, axis=1)  # X shape (k, m)    → (k, n)
             A.matvec(T, axis=2)  # T shape (a, b, m) → (a, b, n)
         """
-        n, m = self.shape
-        offsets_arr = jnp.array(self.offsets, dtype=int)
-
-        if x.ndim == 1:
-            # v[p, j] = data[p, j] * x[j]  contributes to output row  i = j - k_p,
-            # i.e.  y_p[i] = v[p, i + k_p].
-            # Pad left and right by (n-1) zeros so that a window starting at
-            # index  k + (n-1)  of size n always lands inside the padded array
-            # for any valid offset k ∈ [-(n-1), m-1].
-            v = self.data * x[None, :]  # (n_diags, m)
-            v_pad = jnp.pad(v, ((0, 0), (n - 1, n - 1)))  # (n_diags, m+2n-2)
-
-            def _extract_1d(args: tuple) -> Array:
-                v_row, k = args
-                return jax.lax.dynamic_slice(v_row, (k + n - 1,), (n,))
-
-            contribs = jax.vmap(_extract_1d)((v_pad, offsets_arr))  # (n_diags, n)
-            return contribs.sum(axis=0)
-
-        axis = axis % x.ndim
-        x_moved = jnp.moveaxis(x, axis, 0)
-        rest_shape = x_moved.shape[1:]
-        ncols_rest = x_moved.size // m
-        x2d = x_moved.reshape(m, ncols_rest)  # (m, batch)
-
-        # Same idea in 2-D: v[p, j, b] = data[p, j] * x2d[j, b].
-        v = self.data[:, :, None] * x2d[None, :, :]  # (n_diags, m, batch)
-        v_pad = jnp.pad(v, ((0, 0), (n - 1, n - 1), (0, 0)))  # (n_diags, m+2n-2, batch)
-
-        def _extract_nd(args: tuple) -> Array:
-            v_row, k = args  # (m+2n-2, batch), scalar
-            return jax.lax.dynamic_slice(v_row, (k + n - 1, 0), (n, ncols_rest))
-
-        contribs = jax.vmap(_extract_nd)((v_pad, offsets_arr))  # (n_diags, n, batch)
-        y2d = contribs.sum(axis=0)  # (n, batch)
-        y_moved = y2d.reshape((n,) + rest_shape)
-        return jnp.moveaxis(y_moved, 0, axis)
+        return _diagonal_products(self, x, 0 if x.ndim == 1 else axis, False)
 
     @jax.jit(static_argnums=(2,))
     def rmatvec(self, x: Array, axis: int = -1) -> Array:
@@ -318,47 +317,8 @@ class DiaMatrix(BaseMatrix):
             A.rmatvec(X, axis=-1)  # X shape (k, n)    → (k, m)
             A.rmatvec(X, axis=0)  # X shape (n, k)    → (m, k)
 
-        Implementation note:
-            ``y[j] = Σ_p data[p, j] * x[j - k_p]``.  Pad ``x`` by
-            ``(m-1, m-1)`` zeros so that
-            ``dynamic_slice(x_pad, (m-1) - k, m)`` always lands in-bounds
-            for any offset ``k ∈ [-(n-1), m-1]``.
         """
-        n, m = self.shape
-        offsets_arr = jnp.array(self.offsets, dtype=int)
-
-        if x.ndim == 1:
-            # y[j] = sum_p data[p,j] * x[j - k_p]
-            x_pad = jnp.pad(x, (m - 1, m - 1))  # length n + 2(m-1)
-
-            def _extract_1d(args: tuple) -> Array:
-                v_row, k = args
-                sliced = jax.lax.dynamic_slice(x_pad, ((m - 1) - k,), (m,))
-                return v_row * sliced
-
-            contribs = jax.vmap(_extract_1d)((self.data, offsets_arr))  # (n_diags, m)
-            return contribs.sum(axis=0)
-
-        axis = axis % x.ndim
-        x_moved = jnp.moveaxis(x, axis, -1)  # (..., n)
-        rest_shape = x_moved.shape[:-1]
-        batch = x_moved.size // n
-        x2d = x_moved.reshape(batch, n)  # (batch, n)
-
-        # Pad last axis: (batch, n) → (batch, n + 2(m-1))
-        x_pad = jnp.pad(x2d, ((0, 0), (m - 1, m - 1)))
-
-        def _extract_nd(args: tuple) -> Array:
-            v_row, k = args  # v_row: (m,), k: scalar
-            sliced = jax.lax.dynamic_slice(x_pad, (0, (m - 1) - k), (batch, m))
-            return v_row[None, :] * sliced  # (batch, m)
-
-        contribs = jax.vmap(_extract_nd)(
-            (self.data, offsets_arr)
-        )  # (n_diags, batch, m)
-        result2d = contribs.sum(axis=0)  # (batch, m)
-        result_moved = result2d.reshape(rest_shape + (m,))
-        return jnp.moveaxis(result_moved, -1, axis)
+        return _diagonal_products(self, x, 0 if x.ndim == 1 else axis, True)
 
     @jax.jit
     def todense(self) -> Array:
@@ -1396,8 +1356,7 @@ class DiaMatrix(BaseMatrix):
         """Support ``x @ A`` (row-vector or matrix on the left).
 
         Delegates to :meth:`rmatvec` which contracts the last axis of ``other``
-        against the rows of ``A`` using the same sparse ``dynamic_slice + vmap``
-        technique as :meth:`matvec`, without materialising a dense matrix or
+        against the rows of ``A``, without materialising a dense matrix or
         computing the transpose.
         """
         from jaxfun.galerkin import JAXFunction
@@ -1641,9 +1600,7 @@ class DiagonalMatrix(DiaMatrix):
         """Multiply ``x @ A`` contracting ``axis`` of ``x``.
 
         A diagonal matrix is its own transpose, so this is the elementwise
-        product :meth:`matvec` performs, and delegates to it. Overridden so a
-        single diagonal does not take the banded path, which pads ``x`` by
-        ``m - 1`` on each side of the contracted axis.
+        product :meth:`matvec` performs, and delegates to it.
         """
         return self.matvec(x, axis=axis)
 

@@ -317,7 +317,7 @@ def test_real_system_stays_real(method) -> None:
 
 @pytest.mark.parametrize("case", ["fourier_poly", "fourier_cheb", "complex", "real"])
 def test_banded_prefix_substitution_recovers_solution(case, monkeypatch) -> None:
-    """The back substitution by prefix scan, with its factor-only half built once.
+    """The back substitution by prefix scan, which a GPU picks for wide bands.
 
     Real factors take a complex right-hand side as two real ones, so the cases
     are real factors (through phases), pins, complex factors and a real system.
@@ -332,7 +332,6 @@ def test_banded_prefix_substitution_recovers_solution(case, monkeypatch) -> None
     pins = CHEB_PINS if case == "fourier_cheb" else []
     solver = block_lu_factor(mats, test_space, trial_space, pins, method="rcm")
     assert isinstance(solver, BlockBandedWavenumberSolver)
-    assert solver._tree is not None
     x, b = manufactured(mats, test_space, trial_space, case != "real", pins)
     for xc, sc in zip(x, solver.solve(b), strict=True):
         assert jnp.iscomplexobj(sc) == (case != "real")

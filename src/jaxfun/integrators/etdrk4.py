@@ -1,46 +1,58 @@
 """Exponential time differencing Runge-Kutta integrators."""
 
-from collections.abc import Callable
-from typing import cast
+import math
 
 import jax.numpy as jnp
+import numpy as np
 import sympy as sp
 from flax import nnx
-from jax.scipy.linalg import expm as _expm
 
 from jaxfun.la import DiagonalMatrix, Matrix
 from jaxfun.typing import Array, ScalarPadding
 
 from .base import BaseIntegrator
 
-expm = cast(Callable[[Array], Array], _expm)
+type _Phis = tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
 type ETDCoefficients = tuple[DiagonalMatrix, ...] | tuple[Matrix, ...]
 
 
+def _phi(z: Array, k: int) -> Array:
+    """Return ``phi_k(z)``, elementwise, for k = 1, 2 or 3.
+
+    ``phi_k(z) = (exp(z) - sum_{j<k} z^j / j!) / z^k = sum_j z^j / (j + k)!``.
+    The numerator of the closed form cancels to order ``z^k``, which costs about
+    ``eps / |z|^k`` in accuracy, so the series is used until ``|z| = 1``, where
+    18 terms give double precision.
+    """
+    small = jnp.abs(z) < 1
+    series = jnp.zeros_like(z)
+    for j in reversed(range(18)):
+        series = series * z + 1 / math.factorial(j + k)
+    w = jnp.where(small, 1, z)
+    closed = jnp.expm1(w)
+    for j in range(1, k):
+        closed = closed - w**j / math.factorial(j)
+    return jnp.where(small, series, closed / w**k)
+
+
 def _phi1(z: Array) -> Array:
-    """Return ``phi_1(z) = (exp(z) - 1) / z`` with a small-argument expansion."""
-    small = jnp.abs(z) < 1e-7
-    series = 1 + z / 2 + z**2 / 6 + z**3 / 24 + z**4 / 120
-    return jnp.where(small, series, jnp.expm1(z) / z)
+    """Return ``phi_1(z) = (exp(z) - 1) / z``."""
+    return _phi(z, 1)
 
 
 def _phi2(z: Array) -> Array:
-    """Return ``phi_2(z) = (exp(z) - 1 - z) / z^2`` with series stabilization."""
-    small = jnp.abs(z) < 1e-6
-    series = 0.5 + z / 6 + z**2 / 24 + z**3 / 120 + z**4 / 720
-    return jnp.where(small, series, (jnp.expm1(z) - z) / z**2)
+    """Return ``phi_2(z) = (exp(z) - 1 - z) / z^2``."""
+    return _phi(z, 2)
 
 
 def _phi3(z: Array) -> Array:
-    """Return ``phi_3(z) = (exp(z) - 1 - z - z^2 / 2) / z^3`` safely."""
-    small = jnp.abs(z) < 1e-5
-    series = 1 / 6 + z / 24 + z**2 / 120 + z**3 / 720 + z**4 / 5040
-    return jnp.where(small, series, (jnp.expm1(z) - z - z**2 / 2) / z**3)
+    """Return ``phi_3(z) = (exp(z) - 1 - z - z^2 / 2) / z^3``."""
+    return _phi(z, 3)
 
 
-def _etdrk4_nonlinear_weights(
-    phi1: Array, phi2: Array, phi3: Array
-) -> tuple[Array, Array, Array]:
+def _etdrk4_nonlinear_weights[T: (Array, np.ndarray)](
+    phi1: T, phi2: T, phi3: T
+) -> tuple[T, T, T]:
     """Return ETDRK4 nonlinear combination weights.
 
     Coeffs for N(u_n), N(a_n), N(b_n), N(c_n) in Kassam & Trefethen.
@@ -51,16 +63,38 @@ def _etdrk4_nonlinear_weights(
     return f1, f2, f3
 
 
-def _phi_matrices(z: Array) -> tuple[Array, Array, Array]:
-    """Return dense matrix versions of ``phi_1``, ``phi_2``, and ``phi_3``."""
-    n = z.shape[0]
-    I = jnp.eye(n, dtype=z.dtype)
-    expz = expm(z)
-    zinv = jnp.linalg.pinv(z)
-    phi1 = zinv @ (expz - I)
-    phi2 = zinv @ (phi1 - I)
-    phi3 = zinv @ (phi2 - 0.5 * I)
-    return phi1, phi2, phi3
+def _phi_matrices(z: np.ndarray) -> tuple[_Phis, _Phis]:
+    """Return ``(exp, phi_1, phi_2, phi_3)`` of the matrices ``z / 2`` and ``z``.
+
+    By scaling and doubling: the Taylor series of ``z / 2^s``, of norm at most
+    1/2, followed by s steps of
+
+    ``phi_k(2 z) = 2^-k (exp(z) phi_k(z) + sum_{j=1..k} phi_j(z) / (k - j)!)``.
+
+    Nothing is divided by ``z``, which is singular whenever the linear operator
+    has a null space, such as the mean mode of a diffusion operator with Neumann
+    conditions. There ``phi_k`` is ``1 / k!``, not 0 as a pseudo-inverse gives.
+    """
+    I = np.eye(z.shape[0], dtype=z.dtype)
+    norm = np.linalg.norm(z, 1)
+    s = max(1, math.ceil(math.log2(2 * norm))) if norm > 0 else 1
+    a = z / 2.0**s
+    p3 = I / math.factorial(16)
+    for j in reversed(range(3, 16)):
+        p3 = a @ p3 + I / math.factorial(j)
+    p2 = a @ p3 + I / 2
+    p1 = a @ p2 + I
+    phis: _Phis = (a @ p1 + I, p1, p2, p3)
+    half = phis
+    for _ in range(s):
+        half = e, p1, p2, p3 = phis
+        phis = (
+            e @ e,
+            (e @ p1 + p1) / 2,
+            (e @ p2 + p1 + p2) / 4,
+            (e @ p3 + p1 / 2 + p2 + p3) / 8,
+        )
+    return half, phis
 
 
 # Note: The ETDRK4 integrator is only valid for a constant forcing term. The
@@ -133,21 +167,20 @@ class ETDRK4(BaseIntegrator):
         self, dt: float, mass_diag: Array | None
     ) -> tuple[Matrix, ...]:
         """Return ETD coefficients for the dense matrix-function path."""
-        A = self.linear_operator.todense()
+        # On the host in double precision, whatever the precision of the
+        # coefficients: the doubling amplifies round-off, and it is done once.
+        A = np.asarray(self.linear_operator.todense())
+        A = A.astype(np.result_type(A.dtype, np.float64))
         if mass_diag is not None:
-            Lmat = A / mass_diag.reshape((-1,))[:, None]
+            Lmat = A / np.asarray(mass_diag).reshape((-1,))[:, None]
         else:
-            M = self.mass_operator.todense()
-            Lmat = Matrix(M).solve(A)
+            Lmat = np.linalg.solve(np.asarray(self.mass_operator.todense()), A)
 
-        z = dt * Lmat
-        E = expm(z)
-        E2 = expm(z / 2)
-        phi1_half, _, _ = _phi_matrices(z / 2)
+        (E2, phi1_half, _, _), (E, phi1, phi2, phi3) = _phi_matrices(dt * Lmat)
         Q = 0.5 * phi1_half
-        phi1, phi2, phi3 = _phi_matrices(z)
         f1, f2, f3 = _etdrk4_nonlinear_weights(phi1, phi2, phi3)
-        return tuple(map(Matrix, (E, E2, Q, f1, f2, f3)))
+        dtype = jnp.result_type(complex if np.iscomplexobj(E) else float)
+        return tuple(Matrix(jnp.asarray(c, dtype)) for c in (E, E2, Q, f1, f2, f3))
 
     def _N(self, u_hat: Array, N: ScalarPadding = None) -> Array:
         """Return the nonlinear-plus-forcing contribution used in ETDRK4 stages."""
